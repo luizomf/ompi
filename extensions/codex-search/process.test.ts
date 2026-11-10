@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildCodexSearchRequest,
   runProcess,
@@ -72,6 +72,35 @@ async function runParentLeavingDescendant(
 }
 
 describe("codex_search process wrapper", () => {
+  beforeEach(() => {
+    vi.stubEnv("OMPI_CODEX_SEARCH_MODEL", undefined);
+    vi.stubEnv("OMPI_CODEX_SEARCH_REASONING", undefined);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses trusted environment route overrides for every intent", () => {
+    vi.stubEnv("OMPI_CODEX_SEARCH_MODEL", "gpt-6.1-terra");
+    vi.stubEnv("OMPI_CODEX_SEARCH_REASONING", "xhigh");
+
+    for (const [intent, profile] of [["exact_url", "quick"], ["research", "research"], ["image", "research"]] as const) {
+      const request = buildCodexSearchRequest("request", "/repo", intent);
+      expect(request.args).toEqual([
+        "--profile", profile, "--yolo", "--model", "gpt-6.1-terra",
+        "--config", "model_reasoning_effort=xhigh", "--skip-git-repo-check", "--cd", "/repo", "-",
+      ]);
+    }
+  });
+
+  it("keeps default routes for empty launch overrides", () => {
+    vi.stubEnv("OMPI_CODEX_SEARCH_MODEL", " ");
+    vi.stubEnv("OMPI_CODEX_SEARCH_REASONING", "");
+    for (const intent of ["exact_url", "research", "image"] as const) {
+      const { args } = buildCodexSearchRequest("request", "/repo", intent);
+      expect(args[args.indexOf("--model") + 1]).toBe("gpt-6-astra");
+      expect(args[args.indexOf("--config") + 1]).toBe("model_reasoning_effort=medium");
+    }
+  });
+
   it("routes exact-URL retrieval through unsandboxed GPT-6 Astra with medium reasoning", () => {
     const signal = new AbortController().signal;
     const request = buildCodexSearchRequest(

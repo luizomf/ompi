@@ -117,25 +117,18 @@ export function buildCodexSearchRequest(
   destination?: string,
   signal?: AbortSignal,
 ): ProcessRequest {
-  const args = intent === "exact_url"
-    ? [
-        "--profile",
-        "quick",
-        "--yolo",
-        "--model",
-        "gpt-6-astra",
-        "--config",
-        "model_reasoning_effort=medium",
-      ]
-    : [
-        "--profile",
-        "research",
-        "--yolo",
-        "--model",
-        "gpt-6-astra",
-        "--config",
-        "model_reasoning_effort=medium",
-      ];
+  // Trusted launcher settings, never model-selected tool arguments.
+  const model = process.env.OMPI_CODEX_SEARCH_MODEL?.trim() || "gpt-6-astra";
+  const reasoning = process.env.OMPI_CODEX_SEARCH_REASONING?.trim() || "medium";
+  const args = [
+    "--profile",
+    intent === "exact_url" ? "quick" : "research",
+    "--yolo",
+    "--model",
+    model,
+    "--config",
+    `model_reasoning_effort=${reasoning}`,
+  ];
   args.push("--skip-git-repo-check", "--cd", cwd, "-");
 
   const input = destination === undefined
