@@ -1,5 +1,8 @@
 # Working in ompi
 
+> **Public repository.** Code, commits, issues and PRs here are public: keep
+> secrets, credentials, private IPs or paths, and personal context out of them.
+
 `ompi` is a learning lab for Pi Coding Agent launch profiles and extensions:
 Node.js, strict TypeScript ESM, Vitest, npm, and `just`.
 `CLAUDE.md` is a symlink to this file; edit only `AGENTS.md`.
