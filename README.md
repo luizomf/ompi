@@ -41,6 +41,12 @@ The `PATH` line makes the root lock's Pi `0.81.1` executable available to
 it preserves that tested version. Browser Fetch keeps its dependency local, so
 both `npm ci` commands are required.
 
+`node_modules` is platform-specific: Vitest loads a native Rolldown binding
+chosen for the installing OS and CPU. Install on each machine instead of
+copying the tree between hosts. If Vitest exits with `Cannot find native
+binding`, check `ls node_modules/@rolldown/` and `npm config get omit`, then
+rerun `npm ci` on that machine without `optional` omitted.
+
 `just research` names the global extension locations explicitly. On a fresh
 machine, create those links from the repository root after reviewing the source:
 
