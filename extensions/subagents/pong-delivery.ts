@@ -15,6 +15,12 @@ type PongMessage = { content: string; details: unknown };
  * before the next is sent. After an interrupted run, every held pong is
  * appended to the conversation without starting a turn, so the result is
  * delivered and the interrupt stands.
+ *
+ * Compaction and tree navigation can run while the parent is idle but its
+ * conversation is being rewritten; older Pi even reports idle then. Hold
+ * pongs from their `session_before_*` event until the matching result event,
+ * then release once Pi has finished cleaning up. If no result event comes
+ * (a cancelled compaction on older Pi), the next settle releases them.
  */
 export function createPongDelivery(
   pi: ExtensionAPI,
@@ -25,6 +31,7 @@ export function createPongDelivery(
   let busy = false;
   let ctx: ExtensionContext | undefined;
   let lastStopAborted = false;
+  let maintenance = false;
 
   const send = (message: PongMessage, triggerTurn: boolean) => {
     pi.sendMessage(
@@ -46,9 +53,29 @@ export function createPongDelivery(
     }
   };
 
+  const release = () => {
+    if (!busy && !maintenance && (ctx?.isIdle() ?? true)) startNext();
+  };
+
   pi.on("session_start", (_event, current) => {
     ctx = current;
   });
+
+  const hold = () => {
+    maintenance = true;
+  };
+  pi.on("session_before_compact", hold);
+  pi.on("session_before_tree", hold);
+  // Pi emits these before it clears its compaction state and reconnects the
+  // agent, so release on the next macrotask.
+  const resume = (_event: unknown, current: ExtensionContext) => {
+    ctx = current;
+    maintenance = false;
+    setTimeout(release, 0);
+  };
+  pi.on("session_compact", resume);
+  pi.on("session_tree", resume);
+  (pi.on as (event: string, handler: typeof resume) => void)("session_compact_failed", resume);
 
   pi.on("agent_start", (_event, current) => {
     ctx = current;
@@ -68,6 +95,7 @@ export function createPongDelivery(
     const aborted = (event as { aborted?: boolean }).aborted ?? lastStopAborted;
     lastStopAborted = false;
     busy = false;
+    maintenance = false;
     if (aborted) {
       for (const message of held.splice(0)) send(message, false);
       return;
@@ -78,11 +106,12 @@ export function createPongDelivery(
   pi.on("session_shutdown", () => {
     held.length = 0;
     busy = false;
+    maintenance = false;
     ctx = undefined;
   });
 
   return (pong) => {
     held.push(build(pong));
-    if (!busy && (ctx?.isIdle() ?? true)) startNext();
+    release();
   };
 }

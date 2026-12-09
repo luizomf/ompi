@@ -20,11 +20,14 @@ import { createPongDelivery } from ${JSON.stringify(resolve("extensions/subagent
 const log = (line) => appendFileSync(process.env.OMPI_PONG_LOG, line + "\\n");
 export default function (pi) {
   let ctx;
+  let compacting = false;
   pi.on("session_start", (_event, current) => { ctx = current; });
   const deliver = createPongDelivery({ ...pi, sendMessage(message, options) {
     log("send " + message.details.id + " idle=" + ctx.isIdle() + " turn=" + Boolean(options?.triggerTurn));
     pi.sendMessage(message, options);
   } }, pong => ({ content: "PONG_CONTENT_" + pong.id, details: { id: pong.id } }));
+  pi.on("session_before_compact", () => { compacting = true; });
+  pi.on("session_compact", () => { compacting = false; });
   pi.registerTool({
     name: "finish_children", label: "Finish", description: "Synthetic child completion",
     parameters: Type.Object({ first: Type.Number(), wait: Type.Number(), other: Type.Boolean() }),
@@ -45,6 +48,24 @@ export default function (pi) {
     models: [{ id: "model", name: "Fixture", reasoning: false, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1024 }],
     streamSimple(model, context, options) {
+      // A child finishes while compaction's summary request is in flight, and
+      // the summary arrives a little later.
+      if (compacting) {
+        log("summarizing");
+        deliver({ id: 5, outcome: "completed", sessionRef: "s" });
+        const summary = { role: "assistant", content: [{ type: "text", text: "SUMMARY" }], api: model.api,
+          provider: model.provider, model: model.id,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "stop", timestamp: Date.now() };
+        const stream = createAssistantMessageEventStream();
+        setTimeout(() => {
+          stream.push({ type: "start", partial: summary });
+          stream.push({ type: "done", reason: "stop", message: summary });
+          stream.end(summary);
+        }, 300);
+        return stream;
+      }
       const last = context.messages.at(-1);
       const text = JSON.stringify(last);
       const pong = text.match(/PONG_CONTENT_(\\d+)/);
@@ -97,7 +118,10 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
   const extension = join(root, "fixture.ts");
   const log = join(root, "pong.log");
   await mkdir(agentDir);
-  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
+  await writeFile(join(agentDir, "settings.json"), JSON.stringify({
+    defaultProjectTrust: "always",
+    compaction: { keepRecentTokens: 1 }, // let manual /compact summarize this short session
+  }));
   await writeFile(extension, fixture);
   await writeFile(log, "");
   const parent = new RpcSubprocess({
@@ -145,7 +169,6 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
 
     // Interrupt the parent's model while two more children have finished:
     // both results are appended once, and no turn starts after the interrupt.
-    await writeFile(log, "");
     await parent.prompt("GO 3 100 HOLD");
     await vi.waitFor(async () => expect(await lines()).toContain("model waiting"), { timeout: 10_000 });
     await parent.request({ type: "abort" });
@@ -156,9 +179,21 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
     expect(interrupted.replies).not.toEqual(expect.arrayContaining(["SAW_3"]));
     expect(interrupted.replies).not.toEqual(expect.arrayContaining(["SAW_4"]));
 
-    // No pong was ever sent while the parent was busy.
-    expect((await lines()).filter(line => line.startsWith("send")))
-      .toEqual(["send 3 idle=true turn=false", "send 4 idle=true turn=false"]);
+    // A child finishing during a manual compaction is delivered once, after it.
+    await parent.request({ type: "compact" });
+    expect(await lines()).toContain("summarizing");
+    await vi.waitFor(async () => expect((await transcript()).replies).toContain("SAW_5"), { timeout: 10_000 });
+    await sleep(500);
+    const compacted = await transcript();
+    expect(compacted.pongs.filter(pong => pong === "PONG_CONTENT_5")).toHaveLength(1);
+    expect(compacted.replies.filter(reply => reply === "SAW_5")).toHaveLength(1);
+
+    // No pong was ever sent while the parent was busy or compacting.
+    expect((await lines()).filter(line => line.startsWith("send"))).toEqual([
+      "send 1 idle=true turn=true", "send 2 idle=true turn=true",
+      "send 3 idle=true turn=false", "send 4 idle=true turn=false",
+      "send 5 idle=true turn=true",
+    ]);
   } finally {
     await parent.close();
     await rm(root, { recursive: true, force: true });

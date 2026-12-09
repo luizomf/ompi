@@ -105,6 +105,32 @@ describe("pong delivery", () => {
     expect(sent()).toHaveLength(2);
   });
 
+  it.each([
+    ["compaction", "session_before_compact", "session_compact"],
+    ["a failed compaction", "session_before_compact", "session_compact_failed"],
+    ["tree navigation", "session_before_tree", "session_tree"],
+  ])("holds pongs during %s, even while Pi reports idle, and releases them afterwards", async (_name, before, after) => {
+    const { send, emit, sent, setIdle } = setup();
+    await emit(before);
+    send(pong(1));
+    send(pong(2));
+    expect(sent()).toEqual([]);
+    setIdle(false); // newer Pi: still compacting while the result event runs
+    await emit(after);
+    setIdle(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("releases pongs at the next settle when a compaction ends without a result event", async () => {
+    const { send, emit, start, settle, sent } = setup();
+    await emit("session_before_compact");
+    send(pong(1));
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
   it("discards held pongs on shutdown", async () => {
     const { send, emit, start, settle, sent } = setup();
     await start();
