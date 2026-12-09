@@ -599,7 +599,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     label: "Steer Subagent",
     description: "Send an instruction to an active subagent: queue at Pi's safe steering boundary while running, or wake a waiting-scheduler child in its existing runtime. An inactive-state rejection means this instruction was not sent; it does not establish whether a prior result has reached the parent.",
     promptGuidelines: [
-      "A subagent may finish before subagent_steer arrives. On an inactive-state rejection, do not retry steering or automatically continue it. If awaiting an async result, end this response so the queued follow-up can enter the conversation; use subagent_continue only for new work after reviewing the prior result. Unknown acceptance instead requires evidence inspection, not blind retry.",
+      "A subagent may finish before subagent_steer arrives. On an inactive-state rejection, do not retry steering or automatically continue it. If awaiting an async result, end this response so the held pong can enter the conversation; use subagent_continue only for new work after reviewing the prior result. Unknown acceptance instead requires evidence inspection, not blind retry.",
     ],
     parameters: SteerSchema,
     async execute(_id, params) {

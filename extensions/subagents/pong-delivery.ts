@@ -1,54 +1,58 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TerminalResult } from "./controller.ts";
 
 const PONG_TYPE = "subagent-pong";
 
-interface PendingPong {
-  content: string;
-  details: { id: number; delivery: number };
-  /** Runs started before this pong was sent. */
-  sentAfterRuns: number;
-}
+type PongMessage = { content: string; details: unknown };
 
 /**
- * Deliver async completion pongs until they reach model context.
+ * Deliver each async completion pong exactly once, outside Pi's follow-up queue.
  *
- * A pong sent while the parent is streaming waits in Pi's follow-up queue.
- * Pi's interrupt and dequeue paths clear that queue and restore only user
- * text, silently dropping queued extension messages (#66). Keep each pong
- * until its `message_start`. After a normal idle settle, send again the
- * oldest pong that a whole run has since started and settled without
- * consuming: a queued original drains inside such a run, so only a dropped
- * one qualifies, and a pong still in flight (sent mid-run or during the
- * settle itself) is never doubled. One resend per settle: its own run
- * settles before the next. After an aborted run, resend nothing: the
- * interrupt stands, and a surviving original drains with the next run.
+ * A follow-up queued while the parent is busy can be dropped: Pi's interrupt
+ * and dequeue paths clear that queue and restore only user text (#66). So the
+ * extension never sends a pong while the parent is busy. It holds pongs and,
+ * once the parent settles idle, sends one as its own turn; that turn settles
+ * before the next is sent. After an interrupted run, every held pong is
+ * appended to the conversation without starting a turn, so the result is
+ * delivered and the interrupt stands.
  */
 export function createPongDelivery(
   pi: ExtensionAPI,
-  build: (pong: TerminalResult) => { content: string; details: { id: number } },
+  build: (pong: TerminalResult) => PongMessage,
 ): (pong: TerminalResult) => void {
-  // Keyed per delivery: a continuation reuses its subagent ID.
-  const pending = new Map<number, PendingPong>();
-  let nextDelivery = 1;
+  const held: PongMessage[] = [];
+  // Set synchronously when this module starts a turn, before Pi's agent_start.
+  let busy = false;
+  let ctx: ExtensionContext | undefined;
   let lastStopAborted = false;
-  let runs = 0;
 
-  const deliver = (entry: PendingPong) => {
+  const send = (message: PongMessage, triggerTurn: boolean) => {
     pi.sendMessage(
-      { customType: PONG_TYPE, content: entry.content, display: true, details: entry.details },
-      { deliverAs: "followUp", triggerTurn: true },
+      { customType: PONG_TYPE, content: message.content, display: true, details: message.details },
+      triggerTurn ? { triggerTurn: true } : {},
     );
   };
 
-  pi.on("message_start", (event) => {
-    const message = event.message as { role?: string; customType?: string; details?: { delivery?: unknown } };
-    if (message.role !== "custom" || message.customType !== PONG_TYPE) return;
-    if (typeof message.details?.delivery === "number") pending.delete(message.details.delivery);
+  const startNext = () => {
+    const next = held.shift();
+    if (!next) return;
+    busy = true;
+    try {
+      send(next, true);
+    } catch (error) {
+      busy = false;
+      held.unshift(next);
+      throw error;
+    }
+  };
+
+  pi.on("session_start", (_event, current) => {
+    ctx = current;
   });
 
-  pi.on("agent_start", () => {
-    runs++;
+  pi.on("agent_start", (_event, current) => {
+    ctx = current;
+    busy = true;
   });
 
   // Older Pi has no `aborted` on agent_settled; the last assistant stop says it.
@@ -57,32 +61,28 @@ export function createPongDelivery(
     if (message.role === "assistant") lastStopAborted = message.stopReason === "aborted";
   });
 
-  pi.on("agent_settled", (event, ctx) => {
+  pi.on("agent_settled", (event, current) => {
+    ctx = current;
+    // A stale settled hook can arrive after a new run started.
+    if (!current.isIdle()) return;
     const aborted = (event as { aborted?: boolean }).aborted ?? lastStopAborted;
     lastStopAborted = false;
-    // A stale settled hook can arrive after a new run started; its queue is live.
-    if (aborted || !ctx.isIdle()) return;
-    for (const entry of pending.values()) {
-      if (entry.sentAfterRuns < runs) {
-        entry.sentAfterRuns = runs;
-        deliver(entry);
-        return;
-      }
+    busy = false;
+    if (aborted) {
+      for (const message of held.splice(0)) send(message, false);
+      return;
     }
+    startNext();
   });
 
   pi.on("session_shutdown", () => {
-    pending.clear();
+    held.length = 0;
+    busy = false;
+    ctx = undefined;
   });
 
   return (pong) => {
-    const message = build(pong);
-    const entry: PendingPong = {
-      content: message.content,
-      details: { ...message.details, delivery: nextDelivery++ },
-      sentAfterRuns: runs,
-    };
-    pending.set(entry.details.delivery, entry);
-    deliver(entry);
+    held.push(build(pong));
+    if (!busy && (ctx?.isIdle() ?? true)) startNext();
   };
 }

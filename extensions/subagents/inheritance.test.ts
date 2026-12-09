@@ -126,7 +126,17 @@ function setup() {
     getThinkingLevel: () => thinking,
     getActiveTools: () => [...activeTools],
     getAllTools: () => configuredTools.map((tool) => ({ ...tool })),
-    sendMessage: vi.fn((message: unknown) => messages.push(message)),
+    sendMessage: vi.fn((message: unknown, options?: { triggerTurn?: boolean }) => {
+      messages.push(message);
+      // Like Pi, a turn-triggering send on an idle parent runs and settles it.
+      if (options?.triggerTurn) {
+        queueMicrotask(async () => {
+          for (const name of ["agent_start", "agent_settled"]) {
+            for (const handler of handlers.get(name) ?? []) await handler({ type: name }, ctx);
+          }
+        });
+      }
+    }),
     events: {
       emit: (channel: string, data: unknown) => activityEvents.push({ channel, data }),
     },
@@ -137,6 +147,7 @@ function setup() {
   const ctx = {
     cwd: "/repo",
     mode: "tui",
+    isIdle: () => true,
     model: { provider: "provider", id: "first" },
     ui: {
       notify: (message: string) => notifications.push(message),
@@ -939,7 +950,7 @@ describe("subagent routing inheritance", () => {
     expect(messages).toHaveLength(mode === "tui" ? 1 : 0);
   });
 
-  it("explains async result receipt at acceptance without changing follow-up delivery", async () => {
+  it("explains async result receipt at acceptance and delivers each pong as its own turn", async () => {
     const { tools, ctx, sendMessage } = setup();
     for (const [index, name, params] of [
       [0, "subagent_start", { prompt: "one" }],
@@ -947,7 +958,7 @@ describe("subagent routing inheritance", () => {
     ] as const) {
       const tool = tools.get(name);
       const result = await tool.execute(name, params, undefined, undefined, ctx);
-      expect(result.content[0].text).toMatch(/follow-up.*current turn/s);
+      expect(result.content[0].text).toMatch(/held while the parent is working.*current turn/s);
       expect(result.content[0].text).toContain("end this response");
       expect(result.content[0].text).toContain("do not poll or read the session file merely to bypass pending delivery");
       expect(tool.promptGuidelines.join(" ")).toMatch(/terminal child state does not confirm.*received the result/s);
@@ -955,7 +966,7 @@ describe("subagent routing inheritance", () => {
       await settle(index);
       expect(sendMessage).toHaveBeenLastCalledWith(
         expect.objectContaining({ customType: "subagent-pong" }),
-        { deliverAs: "followUp", triggerTurn: true },
+        { triggerTurn: true },
       );
     }
   });

@@ -93,7 +93,7 @@ The immediate response that a subagent process accepted an asynchronous prompt a
 _Avoid_: Pong, completion
 
 **Pong**:
-The subagent extension's single deterministic asynchronous notification that an accepted subagent turn completed, failed, or was interrupted. It carries the bounded terminal result and its native session reference; delivery never depends on the subagent producing an assistant message. A pong is queued as a Pi follow-up while the parent is working and enters its conversation after the current turn ends; an idle parent is triggered immediately. Pi's interrupt and dequeue paths clear its follow-up queue and drop queued extension messages, so the extension keeps each delivery until its `message_start` reaches the parent. After a normal idle settle it sends again the oldest pong that a whole run has since started and settled without consuming, one per settle; a pong still queued or in flight is never doubled. An interrupted run resends nothing, so the interrupt stands and delivery resumes after the next normal run. Shutdown discards undelivered pongs. Child settlement and pong emission do not acknowledge parent receipt or interpretation. Direct delivery never emits a pong.
+The subagent extension's single deterministic asynchronous notification that an accepted subagent turn completed, failed, or was interrupted. It carries the bounded terminal result and its native session reference; delivery never depends on the subagent producing an assistant message. Each pong is sent exactly once and never through Pi's follow-up queue, whose interrupt and dequeue paths drop queued extension messages. An idle parent is triggered immediately. While the parent is working, the extension holds pongs; after each idle settle it sends one as its own turn, and that turn settles before the next. After an interrupted run it appends every held pong without starting a turn, so the result is delivered and the interrupt stands. Shutdown discards held pongs. Child settlement and pong emission do not acknowledge parent receipt or interpretation. Direct delivery never emits a pong.
 _Avoid_: Direct result, model callback, polling, status check
 
 **Ownership subtree**:
@@ -140,9 +140,9 @@ A `completed`, `failed`, or `interrupted` snapshot describes the child's turn,
 not whether its parent has consumed the result. A late steer or interruption
 against an inactive child is rejected with its current state and confirmation
 that this new request was not sent. For terminal states, feedback explains the
-async follow-up boundary without claiming that a particular pong is still
+async delivery boundary without claiming that a particular pong is still
 pending. If the parent needs the result, it ends its response rather than
-polling or reading the native session merely to bypass queued delivery.
+polling or reading the native session merely to bypass held delivery.
 `subagent_continue` starts a new turn; it does not retrieve the prior result.
 The parent reviews that result before dispatching new work. Evidence recovery
 through native sessions remains valid after truncation, failure, interruption,

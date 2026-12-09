@@ -863,7 +863,7 @@ describe("SubagentController", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error?.message).toContain("not active (state: completed)");
     expect(error?.message).toContain("request was not sent");
-    expect(error?.message).toMatch(/follow-up.*current turn/s);
+    expect(error?.message).toMatch(/held while the parent is working.*current turn/s);
     expect(error?.message).toContain("end this response");
     expect(error?.message).toContain("subagent_continue");
     expect(children[0].requests).not.toContainEqual({ type: "steer", message: "late" });

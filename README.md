@@ -808,8 +808,9 @@ concurrently rather than awaiting an earlier pong. It may then continue useful
 work independent of the subagent results; otherwise it must end its response so
 user input and later pongs can enter the conversation.
 
-Pongs are Pi follow-up messages: while the parent is working, they remain
-queued until its current turn ends. A `completed`, `failed`, or `interrupted`
+Pongs are held while the parent is working; each enters the conversation as
+its own turn after the current turn ends, or is appended without a turn after an
+interrupt. A `completed`, `failed`, or `interrupted`
 entry in `subagent_list` describes the child, not whether the parent has received
 its result. A late `subagent_steer` or `subagent_interrupt` rejection reports the
 inactive state and confirms that the new request was not sent. If the parent
