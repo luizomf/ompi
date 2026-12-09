@@ -574,7 +574,12 @@ The complete prompt plus suffix must fit 8,000 UTF-8 bytes. `/schedule` requires
 
 Handles live only until shutdown, reload, or session replacement. Durable
 schedules are not automatically disabled when Pi closes; later administration
-requires an explicitly authorized external Queue command.
+requires an explicitly authorized external Queue command: find the
+`pi_scheduler_<cancellation-id>` label in `omqueue schedule list --json`, then
+run `omqueue schedule disable <schedule-id>`. After a reload, earlier
+occurrences still run their payloads but cannot wake the new session;
+`scheduler_list` and `scheduler_cancel` say so instead of implying the
+schedules were cancelled.
 
 ### Read-only session visibility
 
@@ -632,7 +637,8 @@ or duplicating an uncertain submission.
 
 The extension invokes the existing global `bq` executable directly without a
 shell and labels every Queue Job or Schedule as
-`pi_scheduler_<submission-id>`. It does not set a concurrency key, so the label
+`pi_scheduler_<cancellation-id>` (the submission ID, or the shared `/schedule`
+group ID). It does not set a concurrency key, so the label
 has no effect on concurrency or execution order. The tool call returns as soon
 as `bq` exits. A zero exit confirms acceptance, not payload completion. Any
 other result leaves acceptance unknown

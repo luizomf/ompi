@@ -128,9 +128,10 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   Queue mutation is session-owned `schedule disable <schedule-id> --json`, through
   `BQ_OMQUEUE` (default `omqueue`), using the same selected environment as `bq`.
 - A scheduler submission invokes `bq` directly with a literal argument vector
-  and assigns the presentation label `pi_scheduler_<submission-id>`. The label
-  identifies and correlates the submission without imposing a Queue concurrency
-  key or changing execution order. It forwards valid XDG configuration, state,
+  and assigns the presentation label `pi_scheduler_<cancellation-id>`: the
+  submission ID, or the shared group ID for every `/schedule` occurrence. The
+  label identifies the submission without imposing a Queue concurrency key or
+  changing execution order; callbacks correlate by submission ID, not label. It forwards valid XDG configuration, state,
   and runtime roots so `bq` reaches
   the same per-host Queue installation as the active Pi process without
   inheriting unrelated client environment or credentials.
@@ -229,7 +230,13 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   forced runner termination, or failure before the runner starts can prevent a
   wake. Durable schedules and payloads may continue after the owning Pi session
   closes. Cancellation handles are discarded on shutdown, reload, or session
-  replacement; this does not disable durable schedules automatically.
+  replacement; this does not disable durable schedules automatically. Earlier
+  occurrences still run their payloads, but their wakes cannot reach the new
+  session because its callback endpoint is new. An unknown cancellation ID and
+  an empty list say so and name the explicit, authorized recovery through bash:
+  find `pi_scheduler_<cancellation-id>` in `omqueue schedule list --json`, then
+  `omqueue schedule disable <schedule-id>`. The extension does not restore or
+  reconcile earlier records.
 - `--no-scheduler` disables `scheduler_submit`, `scheduler_cancel`, `scheduler_list`,
   `/schedule`, and `/schedulelist`, hides the footer, and prevents callback endpoint
   startup for the current Pi process. Use it when

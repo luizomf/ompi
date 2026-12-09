@@ -205,6 +205,7 @@ describe("scheduler extension", () => {
       invocations.push(call);
       return { code: 0, signal: null, cancelled: false, stdout: "bq: scheduled cron-id cron='0 9 * * 1-5'\n", stderr: "", stdoutTruncated: false, stderrTruncated: false };
     } });
+    let cancellationId: { submissionId: string } | undefined;
     try {
       await events.get("session_start")!({}, ctx);
       const list = () => tools.get("scheduler_list")!.execute("list", {}, undefined, undefined, ctx);
@@ -225,7 +226,7 @@ describe("scheduler extension", () => {
       await runQueuedInvocation(invocations[0]);
       expect((await list()).content[0].text).toContain("Callbacks: 1");
       expect(sendMessage).toHaveBeenCalledTimes(1);
-      const cancellationId = (await tools.get("scheduler_submit")!.execute("repeat", {
+      cancellationId = (await tools.get("scheduler_submit")!.execute("repeat", {
         reentryPrompt: "Finite report", timing: { in: "10m", every: "30m", count: 4 },
       }, undefined, undefined, ctx)).details as { submissionId: string };
       await tools.get("scheduler_cancel")!.execute("cancel", { id: cancellationId.submissionId }, undefined, undefined, ctx);
@@ -260,6 +261,16 @@ describe("scheduler extension", () => {
     try {
       const fresh = await tools.get("scheduler_list")!.execute("list", {}, undefined, undefined, ctx);
       expect(fresh.content[0].text).toContain("No scheduler records");
+      // Reload discards local records and handles, not accepted Queue work:
+      // say so, and name the authorized recovery path instead of implying cancellation.
+      expect(fresh.content[0].text).toMatch(/reload.*may still run.*pi_scheduler_<cancellation-id>.*authorized/s);
+      const stale = cancellationId!.submissionId;
+      await expect(tools.get("scheduler_cancel")!.execute("stale", { id: stale }, undefined, undefined, ctx))
+        .rejects.toThrow(new RegExp(`reload.*not disabled.*wakes cannot reach this session.*authorized.*pi_scheduler_${stale}.*omqueue schedule list --json.*omqueue schedule disable`, "s"));
+      // A pre-reload occurrence still runs, but its wake has no route to the new session.
+      const delivered = sendMessage.mock.calls.length;
+      await expect(runQueuedInvocation(invocations[0])).rejects.toThrow("callback runner failed");
+      expect(sendMessage).toHaveBeenCalledTimes(delivered);
       expect(setStatus).toHaveBeenLastCalledWith("scheduler", undefined);
       expect(invocations).toHaveLength(4);
     } finally {

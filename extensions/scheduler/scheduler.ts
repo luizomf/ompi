@@ -562,7 +562,8 @@ export class SchedulerSession {
     }
     const args = [
       "--cwd", cwd,
-      "--label", `pi_scheduler_${submissionId}`,
+      // Label by cancellation handle: a /schedule group shares its group ID.
+      "--label", `pi_scheduler_${groupId ?? submissionId}`,
       ...timingArguments(input.timing),
       "--",
       this.nodeRuntimePath,
@@ -659,7 +660,13 @@ export class SchedulerSession {
   async cancel(id: string, cwd: string, signal?: AbortSignal): Promise<SchedulerCancellationResult> {
     if (this.closed) throw new Error("Scheduler session is closed.");
     const group = this.scheduleGroups.get(id);
-    if (!group) throw new Error("Unknown cancellation ID for this live session; no Queue lookup was performed.");
+    if (!group) {
+      throw new Error([
+        "Unknown cancellation ID for this live session; no Queue lookup was performed.",
+        "Handles are discarded on shutdown, reload, or session replacement: schedules accepted before then were not disabled and may still run their payloads, but their wakes cannot reach this session.",
+        `Stopping them is explicit Queue administration: only when authorized, find Schedules labeled pi_scheduler_${id} in \`omqueue schedule list --json\` and run \`omqueue schedule disable <schedule-id>\` through bash.`,
+      ].join(" "));
+    }
     if (group.creating) throw new Error("Schedule creation is still in progress; cancellation is unavailable until it finishes.");
     let disabled = 0;
     const errors: string[] = [];

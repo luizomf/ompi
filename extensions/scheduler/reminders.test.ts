@@ -54,6 +54,8 @@ describe("human reminders and session-owned cancellation", () => {
       expect(text).toBe(`${prompt}\n\n[Reminder ${index + 1}/24] If you think the task is complete, cancel this schedule using scheduler_cancel({ id: "${result.id}" }). If cancellation is unavailable or fails, reply only OK.`);
       expect(call.command).toBe("bq");
       expect(call.args).not.toContain("--every");
+      // One label per cancellation handle, so the group stays findable in OMQueue after a reload.
+      expect(call.args[call.args.indexOf("--label") + 1]).toBe(`pi_scheduler_${result.id}`);
     });
     calls.length = 0;
     expect(await session.cancel(result.id, home)).toMatchObject({ confirmed: true, disabled: 24, remaining: 0, pendingCallbacksUnknown: true });
