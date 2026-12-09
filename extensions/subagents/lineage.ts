@@ -10,7 +10,9 @@ export const ROOT_LINEAGE: ManagedLineage = {
   maxChildren: 12,
 };
 
-export const MANAGED_LINEAGE_ENV = "OMPI_SUBAGENT_LINEAGE";
+import { MANAGED_LINEAGE_ENV, isManagedChild } from "./managed-child.ts";
+
+export { MANAGED_LINEAGE_ENV };
 
 const DEFAULT_NESTED_MAX_CHILDREN = 2;
 
@@ -54,6 +56,8 @@ export function encodeManagedLineage(lineage: ManagedLineage): string {
 export function readManagedLineage(
   environment: NodeJS.ProcessEnv = process.env,
 ): ManagedLineage {
+  // Record managed-child status for other extensions before hiding the lineage.
+  if (environment === process.env) isManagedChild();
   const encoded = environment[MANAGED_LINEAGE_ENV];
   delete environment[MANAGED_LINEAGE_ENV];
   if (encoded === undefined) return ROOT_LINEAGE;

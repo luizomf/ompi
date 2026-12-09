@@ -264,8 +264,8 @@ for the canonical contracts, including the distinct Subagent lifecycle.
 
 The extension in `extensions/browser-fetch/` provides the read-only
 `browser_fetch` tool used by `just research`. It launches a fresh headless
-Chromium profile and browser context for each request. In print mode it waits
-and returns the rendered result directly. In other modes it returns immediately
+Chromium profile and browser context for each request. In print mode and inside
+managed subagent children it waits and returns the rendered result directly. In other modes it returns immediately
 after a session-scoped background operation starts and may later deliver one
 collapsible rendered-text result only while the owning Pi session remains live.
 At most four Browser Fetch operations run concurrently. Output remains bounded,
@@ -371,7 +371,8 @@ rewritten into a mandatory visual template or post-processing pipeline. A
 Those two intents authorize retrieval or research only, not unrelated workspace
 mutation, even though the helper is mechanically unsandboxed.
 
-In print mode the tool waits and returns its bounded result directly. In other
+In print mode and inside managed subagent children, which close once their turn
+settles, the tool waits and returns its bounded result directly. In other
 modes it returns immediately after a session-scoped background operation starts,
 keeps a minimal live footer count, and may later deliver exactly one collapsible
 completion or failure result while the owning Pi session remains live. After

@@ -8,6 +8,7 @@ import {
 import { Box, Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import { publishAsyncActivity } from "./async-activity.ts";
+import { isManagedChild } from "./managed-child.ts";
 
 export interface BackgroundOperationView {
   id: number;
@@ -61,6 +62,9 @@ export function createBackgroundToolManager(
     throw new Error("Background tool maxActive must be a positive integer.");
   }
   const now = options.now ?? Date.now;
+  // A managed subagent child closes once its turn settles, taking in-memory
+  // results with it: run wrapped work directly there, as in print mode.
+  const managedChild = isManagedChild();
   const customType = `background-${options.namespace}`;
   const statusLabel = options.statusLabel ?? options.namespace;
 
@@ -120,7 +124,7 @@ export function createBackgroundToolManager(
             throw new Error(`At most ${maxActive} ${options.namespace} background operations may be active.`);
           }
           const id = nextId++;
-          if (ctx.mode === "print") {
+          if (ctx.mode === "print" || managedChild) {
             const controller = new AbortController();
             const abort = () => controller.abort();
             signal?.addEventListener("abort", abort, { once: true });
