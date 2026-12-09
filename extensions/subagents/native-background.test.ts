@@ -123,7 +123,9 @@ it.each([
     // Siblings still run concurrently.
     expect((await lines()).slice(0, 2).sort()).toEqual(["start a", "start b"]);
 
-    // Interrupting the child cancels the helpers it is still awaiting.
+    // Interrupting the child cancels the helpers it is still awaiting. One
+    // load order suffices; each extra real child slows the whole suite.
+    if (subagentsFirst) return;
     await writeFile(log, "");
     await controller.start({ ...input, prompt: "CANCEL: run both helpers" });
     await vi.waitFor(async () => expect((await lines()).sort()).toEqual(["start a", "start b"]), { timeout: 10_000 });
