@@ -2,8 +2,22 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { describe, expect, it } from "vitest";
 import { BUILTIN_TOOL_PROVIDER, CAPABILITY_PROBE_STATUS_KEY } from "./capabilities.ts";
 import capabilityProbe from "./capability-probe.ts";
+import { MANAGED_LINEAGE_ENV, isManagedChild, resetManagedLineage } from "./managed-child.ts";
 
 describe("child capability probe", () => {
+  it("takes the lineage when loaded, so a bash-only child's shell descendants start as roots", () => {
+    resetManagedLineage();
+    process.env[MANAGED_LINEAGE_ENV] = '{"version":1,"depth":2,"maxDepth":3,"maxChildren":2}';
+    try {
+      capabilityProbe({ on: () => {} } as unknown as ExtensionAPI);
+      expect(process.env[MANAGED_LINEAGE_ENV]).toBeUndefined();
+      expect(isManagedChild()).toBe(true);
+    } finally {
+      delete process.env[MANAGED_LINEAGE_ENV];
+      resetManagedLineage();
+    }
+  });
+
   it("reports the child's exact active tool providers through the RPC UI protocol", () => {
     let sessionStart: ((event: unknown, ctx: ExtensionContext) => void) | undefined;
     const pi = {

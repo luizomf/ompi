@@ -101,13 +101,25 @@ responsible for inspection and final placement.
 
 ## Mode contract
 
-In print mode, wrapped calls retain their normal bounded concurrency but remain
+Direct execution applies in print mode and in any managed subagent child (a
+process launched with the subagents lineage marker), whatever its Pi mode. A
+managed child closes after its turn settles, so a deferred in-memory result
+would lose its delivery route. The decision is mechanical:
+`extensions/shared/managed-child.ts` moves the marker into a process-global slot
+on first use and removes it from the environment, so it depends neither on
+extension load order nor on module instances, and shell descendants start as
+roots. The capability probe that every child loads takes it even when no other
+ompi extension does. A root RPC or TUI session keeps the asynchronous contract
+below. Steering a child reaches its model only after an awaited helper
+finishes; interruption aborts the helper immediately.
+
+In direct execution, wrapped calls retain their normal bounded concurrency but remain
 pending until their underlying operations complete or fail. Independent sibling
 tool calls still run concurrently, and dependent work consumes their direct
 results in the next model turn. This keeps one-shot Pi processes alive until the
 requested work is terminal.
 
-Outside print mode, after start confirmation the orchestrator must not wait,
+Outside direct execution, after start confirmation the orchestrator must not wait,
 sleep, or poll for the background result. When multiple operations are
 independently useful and have non-overlapping effects, it starts their calls
 without awaiting earlier results so Pi can run sibling tool calls concurrently.

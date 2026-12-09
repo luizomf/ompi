@@ -1,0 +1,1 @@
+../shared/managed-child.ts

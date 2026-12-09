@@ -1,3 +1,7 @@
+import { MANAGED_LINEAGE_ENV, takeManagedLineage } from "./managed-child.ts";
+
+export { MANAGED_LINEAGE_ENV };
+
 export interface ManagedLineage {
   readonly depth: number;
   readonly maxDepth: number;
@@ -10,7 +14,6 @@ export const ROOT_LINEAGE: ManagedLineage = {
   maxChildren: 12,
 };
 
-export const MANAGED_LINEAGE_ENV = "OMPI_SUBAGENT_LINEAGE";
 
 const DEFAULT_NESTED_MAX_CHILDREN = 2;
 
@@ -54,8 +57,12 @@ export function encodeManagedLineage(lineage: ManagedLineage): string {
 export function readManagedLineage(
   environment: NodeJS.ProcessEnv = process.env,
 ): ManagedLineage {
-  const encoded = environment[MANAGED_LINEAGE_ENV];
-  delete environment[MANAGED_LINEAGE_ENV];
+  let encoded: string | undefined;
+  if (environment === process.env) encoded = takeManagedLineage();
+  else {
+    encoded = environment[MANAGED_LINEAGE_ENV];
+    delete environment[MANAGED_LINEAGE_ENV];
+  }
   if (encoded === undefined) return ROOT_LINEAGE;
   if (encoded.length === 0 || encoded.length > 256) {
     throw new Error("Managed subagent lineage metadata is invalid.");
