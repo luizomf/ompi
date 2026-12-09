@@ -1,18 +1,32 @@
 /**
- * Whether this Pi process is a child launched by the subagents extension.
+ * The managed subagent lineage handed to this Pi process, if any.
  *
- * The subagents extension reads and deletes `OMPI_SUBAGENT_LINEAGE` so shell
- * launched Pi processes stay outside the managed lineage, and a child loads
- * only the extensions behind its inherited tools. The first caller caches
- * the variable's presence in a process-global slot, so the answer does not
- * depend on extension load order or on separate module instances.
+ * The subagents extension launches each child with `OMPI_SUBAGENT_LINEAGE`.
+ * Shell-launched Pi processes must stay outside that lineage, and a child
+ * loads only the extensions behind its inherited tools. So the first caller
+ * (the capability probe every child loads, the subagents extension, or the
+ * background tool wrapper) moves the value into a process-global slot and
+ * removes it from the environment. The answer then depends neither on
+ * extension load order nor on separate module instances.
  */
 export const MANAGED_LINEAGE_ENV = "OMPI_SUBAGENT_LINEAGE";
 
-const KEY = Symbol.for("ompi.managed-child");
+const KEY = Symbol.for("ompi.managed-lineage");
+
+export function takeManagedLineage(): string | undefined {
+  const store = globalThis as { [KEY]?: { value: string | undefined } };
+  if (!store[KEY]) {
+    store[KEY] = { value: process.env[MANAGED_LINEAGE_ENV] };
+    delete process.env[MANAGED_LINEAGE_ENV];
+  }
+  return store[KEY].value;
+}
 
 export function isManagedChild(): boolean {
-  const store = globalThis as { [KEY]?: boolean };
-  store[KEY] ??= process.env[MANAGED_LINEAGE_ENV] !== undefined;
-  return store[KEY];
+  return takeManagedLineage() !== undefined;
+}
+
+/** Tests only: forget the taken lineage so one process can simulate several. */
+export function resetManagedLineage(): void {
+  delete (globalThis as { [KEY]?: unknown })[KEY];
 }

@@ -102,13 +102,16 @@ responsible for inspection and final placement.
 ## Mode contract
 
 Direct execution applies in print mode and in any managed subagent child (a
-process launched with the subagents lineage marker, at depth greater than one),
-whatever its Pi mode. A managed child closes after its turn settles, so a
-deferred in-memory result would lose its delivery route. The decision is
-mechanical: `extensions/shared/managed-child.ts` records the marker's presence
-in a process-global slot before the subagents extension hides it from shell
-descendants, so it does not depend on extension load order. A root RPC or TUI
-session keeps the asynchronous contract below.
+process launched with the subagents lineage marker), whatever its Pi mode. A
+managed child closes after its turn settles, so a deferred in-memory result
+would lose its delivery route. The decision is mechanical:
+`extensions/shared/managed-child.ts` moves the marker into a process-global slot
+on first use and removes it from the environment, so it depends neither on
+extension load order nor on module instances, and shell descendants start as
+roots. The capability probe that every child loads takes it even when no other
+ompi extension does. A root RPC or TUI session keeps the asynchronous contract
+below. Steering a child reaches its model only after an awaited helper
+finishes; interruption aborts the helper immediately.
 
 In direct execution, wrapped calls retain their normal bounded concurrency but remain
 pending until their underlying operations complete or fail. Independent sibling

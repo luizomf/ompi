@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resetManagedLineage } from "./managed-child.ts";
 
 const rpc = vi.hoisted(() => ({
   invocations: [] as Array<{ args: string[]; env?: NodeJS.ProcessEnv }>,
@@ -185,6 +186,7 @@ async function settle(index: number): Promise<void> {
 describe("subagent routing inheritance", () => {
   beforeEach(() => {
     delete process.env.OMPI_SUBAGENT_LINEAGE;
+    resetManagedLineage();
     rpc.invocations.length = 0;
     rpc.capabilityReports.length = 0;
     rpc.promptFailures.length = 0;
