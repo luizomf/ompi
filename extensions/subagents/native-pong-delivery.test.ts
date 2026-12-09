@@ -152,7 +152,6 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
     await vi.waitFor(async () => expect((await transcript()).pongs).toEqual(expect.arrayContaining(["PONG_CONTENT_3", "PONG_CONTENT_4"])), { timeout: 10_000 });
     await sleep(500);
     const interrupted = await transcript();
-    console.log("DEBUG", JSON.stringify(interrupted), JSON.stringify(await lines()));
     expect(interrupted.pongs.filter(pong => pong >= "PONG_CONTENT_3").sort()).toEqual(["PONG_CONTENT_3", "PONG_CONTENT_4"]);
     expect(interrupted.replies).not.toEqual(expect.arrayContaining(["SAW_3"]));
     expect(interrupted.replies).not.toEqual(expect.arrayContaining(["SAW_4"]));
