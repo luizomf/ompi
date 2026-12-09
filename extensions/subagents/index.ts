@@ -19,6 +19,7 @@ import {
 import { buildChildInvocation, RpcSubprocess } from "./rpc-child.ts";
 import { captureCapabilities } from "./capabilities.ts";
 import { publishAsyncActivity } from "./async-activity.ts";
+import { createPongDelivery } from "./pong-delivery.ts";
 import {
   cancelledDialogResult,
   relayStandardDialog,
@@ -472,18 +473,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     });
   };
 
-  const sendPong = (pong: TerminalResult) => {
-    const message = buildPongMessage(pong);
-    pi.sendMessage(
-      {
-        customType: "subagent-pong",
-        content: message.content,
-        display: true,
-        details: message.details,
-      },
-      { deliverAs: "followUp", triggerTurn: true },
-    );
-  };
+  const sendPong = createPongDelivery(pi, buildPongMessage);
 
   controller = new SubagentController({
     lineage,
