@@ -124,7 +124,7 @@ describe("subagent presentation", () => {
 
     expect(list.text).toContain(`#1: ${state}`);
     expect(list.text).toMatch(/terminal child state does not confirm.*received the result/s);
-    expect(list.text).toMatch(/follow-up.*current turn/s);
+    expect(list.text).toMatch(/held while the parent is working.*current turn/s);
     expect(list.text).toContain("end this response");
     expect(list.text).toContain("do not poll or read the session file merely to bypass pending delivery");
     expect(list.details.subagents[0]).toMatchObject({ state, active: false });

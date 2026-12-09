@@ -1,0 +1,169 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createPongDelivery } from "./pong-delivery.ts";
+import type { TerminalResult } from "./controller.ts";
+import { buildPongMessage } from "./index.ts";
+
+type Handler = (event: unknown, ctx: ExtensionContext) => void | Promise<void>;
+
+// Drives the hooks in the order Pi emits them. `settle` omits `aborted` unless
+// given, as the locked Pi 0.81.1 does; there an interrupt shows only as the
+// assistant stopReason.
+function setup() {
+  const handlers = new Map<string, Handler>();
+  let idle = true;
+  const sendMessage = vi.fn();
+  const pi = {
+    sendMessage,
+    on: (name: string, handler: Handler) => handlers.set(name, handler),
+  } as unknown as ExtensionAPI;
+  const send = createPongDelivery(pi, buildPongMessage);
+  const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
+  const emit = async (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
+  const start = async () => {
+    idle = false;
+    await emit("agent_start");
+  };
+  const settle = async (stopReason = "stop", event: object = {}) => {
+    await emit("message_end", { message: { role: "assistant", stopReason } });
+    idle = true;
+    await emit("agent_settled", event);
+  };
+  const sent = () => sendMessage.mock.calls.map(([message, options]) => [message.details.id, options]);
+  return { send, sendMessage, emit, start, settle, sent, setIdle: (value: boolean) => { idle = value; } };
+}
+
+const pong = (id: number): TerminalResult => ({
+  id, outcome: "completed", sessionRef: `session-${id}`, finalText: `result ${id}`,
+});
+const TURN = { triggerTurn: true };
+
+describe("pong delivery", () => {
+  it("starts a turn at once for an idle parent, without the follow-up queue", async () => {
+    const { send, sendMessage, emit, sent } = setup();
+    await emit("session_start");
+    send(pong(1));
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({ customType: "subagent-pong", display: true, details: { id: 1 } });
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("holds pongs while the parent is busy and sends one per idle settle", async () => {
+    const { send, start, settle, sent } = setup();
+    await start();
+    send(pong(1));
+    send(pong(2));
+    expect(sent()).toEqual([]);
+    await settle();
+    expect(sent()).toEqual([[1, TURN]]);
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN], [2, TURN]]);
+    await start();
+    await settle();
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("does not start a second turn for a pong that arrives before its predecessor's run starts", async () => {
+    const { send, start, settle, sent } = setup();
+    send(pong(1)); // idle: this module starts a turn, Pi's agent_start comes later
+    send(pong(2));
+    expect(sent()).toEqual([[1, TURN]]);
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN], [2, TURN]]);
+  });
+
+  it("ignores a stale settled hook while a new run is busy", async () => {
+    const { send, emit, start, sent, setIdle } = setup();
+    await start();
+    send(pong(1));
+    setIdle(false);
+    await emit("agent_settled", {});
+    expect(sent()).toEqual([]);
+  });
+
+  it("releases the next pong after a failed run", async () => {
+    const { send, start, settle, sent } = setup();
+    await start();
+    send(pong(1));
+    await settle("error");
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it.each([
+    ["the settled event", "stop", { aborted: true }],
+    ["the assistant stop reason (older Pi)", "aborted", {}],
+  ])("appends every held pong without a turn after an interrupt, detected from %s", async (_name, stopReason, event) => {
+    const { send, start, settle, sent } = setup();
+    await start();
+    send(pong(1));
+    send(pong(2));
+    await settle(stopReason, event);
+    expect(sent()).toEqual([[1, {}], [2, {}]]);
+    await start();
+    await settle();
+    expect(sent()).toHaveLength(2);
+  });
+
+  it.each([
+    ["compaction", "session_before_compact", "session_compact"],
+    ["a failed compaction", "session_before_compact", "session_compact_failed"],
+    ["tree navigation", "session_before_tree", "session_tree"],
+  ])("holds pongs during %s, even while Pi reports idle, and releases them afterwards", async (_name, before, after) => {
+    const { send, emit, sent, setIdle } = setup();
+    await emit(before);
+    send(pong(1));
+    send(pong(2));
+    expect(sent()).toEqual([]);
+    setIdle(false); // newer Pi: still compacting while the result event runs
+    await emit(after);
+    setIdle(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("releases pongs once newer Pi reports idle after a cancelled tree navigation, without a settle", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, emit, sent, setIdle } = setup();
+      setIdle(false); // newer Pi: the branch summary already counts as not idle
+      await emit("session_before_tree", { signal: new AbortController().signal });
+      send(pong(1));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent()).toEqual([]);
+      setIdle(true); // cancelled: no session_tree, no agent_settled
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual([[1, TURN]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends an older-Pi hold when the operation's signal aborts", async () => {
+    const { send, emit, sent } = setup();
+    const controller = new AbortController();
+    await emit("session_before_tree", { signal: controller.signal });
+    send(pong(1));
+    expect(sent()).toEqual([]);
+    controller.abort(); // Esc during the branch summary: no session_tree
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("releases pongs at the next settle when a compaction ends without a result event", async () => {
+    const { send, emit, start, settle, sent } = setup();
+    await emit("session_before_compact");
+    send(pong(1));
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("discards held pongs on shutdown", async () => {
+    const { send, emit, start, settle, sent } = setup();
+    await start();
+    send(pong(1));
+    await emit("session_shutdown");
+    await settle();
+    expect(sent()).toEqual([]);
+  });
+});
