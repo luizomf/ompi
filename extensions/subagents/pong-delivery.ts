@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { TerminalResult } from "./controller.ts";
 
 const PONG_TYPE = "subagent-pong";
+const RETRY_MS = 500;
 
 type PongMessage = { content: string; details: unknown };
 
@@ -16,11 +17,12 @@ type PongMessage = { content: string; details: unknown };
  * appended to the conversation without starting a turn, so the result is
  * delivered and the interrupt stands.
  *
- * Compaction and tree navigation can run while the parent is idle but its
- * conversation is being rewritten; older Pi even reports idle then. Hold
- * pongs from their `session_before_*` event until the matching result event,
- * then release once Pi has finished cleaning up. If no result event comes
- * (a cancelled compaction on older Pi), the next settle releases them.
+ * Compaction and tree navigation rewrite the conversation while no run is
+ * active. Newer Pi reports them through `isIdle()`; older Pi reports idle, so
+ * there the `session_before_*` event starts a hold that ends with the result
+ * event, the event's abort signal, or the next settle. While pongs are held
+ * and no run is active, delivery is re-checked shortly, so a cancelled or
+ * failed operation that emits no result event does not strand them.
  */
 export function createPongDelivery(
   pi: ExtensionAPI,
@@ -53,16 +55,33 @@ export function createPongDelivery(
     }
   };
 
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
-    if (!busy && !maintenance && (ctx?.isIdle() ?? true)) startNext();
+    if (busy || held.length === 0) return;
+    if (maintenance || !(ctx?.isIdle() ?? true)) {
+      retry ??= setTimeout(() => {
+        retry = undefined;
+        release();
+      }, RETRY_MS);
+      retry.unref?.();
+      return;
+    }
+    startNext();
   };
 
   pi.on("session_start", (_event, current) => {
     ctx = current;
   });
 
-  const hold = () => {
+  const hold = (event: unknown, current: ExtensionContext) => {
+    ctx = current;
+    // Newer Pi already reports this operation as not idle.
+    if (!current.isIdle()) return;
     maintenance = true;
+    (event as { signal?: AbortSignal }).signal?.addEventListener("abort", () => {
+      maintenance = false;
+      release();
+    }, { once: true });
   };
   pi.on("session_before_compact", hold);
   pi.on("session_before_tree", hold);
@@ -104,6 +123,8 @@ export function createPongDelivery(
   });
 
   pi.on("session_shutdown", () => {
+    if (retry) clearTimeout(retry);
+    retry = undefined;
     held.length = 0;
     busy = false;
     maintenance = false;

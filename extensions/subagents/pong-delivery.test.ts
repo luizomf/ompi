@@ -122,6 +122,33 @@ describe("pong delivery", () => {
     expect(sent()).toEqual([[1, TURN]]);
   });
 
+  it("releases pongs once newer Pi reports idle after a cancelled tree navigation, without a settle", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, emit, sent, setIdle } = setup();
+      setIdle(false); // newer Pi: the branch summary already counts as not idle
+      await emit("session_before_tree", { signal: new AbortController().signal });
+      send(pong(1));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent()).toEqual([]);
+      setIdle(true); // cancelled: no session_tree, no agent_settled
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual([[1, TURN]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends an older-Pi hold when the operation's signal aborts", async () => {
+    const { send, emit, sent } = setup();
+    const controller = new AbortController();
+    await emit("session_before_tree", { signal: controller.signal });
+    send(pong(1));
+    expect(sent()).toEqual([]);
+    controller.abort(); // Esc during the branch summary: no session_tree
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
   it("releases pongs at the next settle when a compaction ends without a result event", async () => {
     const { send, emit, start, settle, sent } = setup();
     await emit("session_before_compact");

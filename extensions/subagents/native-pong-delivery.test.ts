@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { RpcSubprocess } from "./rpc-child.ts";
@@ -8,6 +9,7 @@ import { RpcSubprocess } from "./rpc-child.ts";
 // The locked Pi by default. Point OMPI_NATIVE_PI_CLI at another Pi's dist/cli.js
 // to check a different runtime by hand.
 const PI_CLI = process.env.OMPI_NATIVE_PI_CLI ?? resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
+const NEWER_PI = Number(JSON.parse(readFileSync(join(dirname(PI_CLI), "..", "package.json"), "utf8")).version.split(".")[0]) >= 1;
 
 // A real root RPC Pi whose tool completes "subagents" mid-run through the
 // delivery module, alongside another turn-triggering follow-up. Only the model
@@ -28,6 +30,16 @@ export default function (pi) {
   } }, pong => ({ content: "PONG_CONTENT_" + pong.id, details: { id: pong.id } }));
   pi.on("session_before_compact", () => { compacting = true; });
   pi.on("session_compact", () => { compacting = false; });
+  // A child finishes as a tree navigation starts, and another extension then
+  // cancels it: no session_tree and no agent_settled follow.
+  pi.on("session_before_tree", () => {
+    deliver({ id: 6, outcome: "completed", sessionRef: "s" });
+    return { cancel: true };
+  });
+  pi.registerCommand("treeback", { description: "Synthetic tree navigation", handler: async (_args, c) => {
+    const first = c.sessionManager.getBranch().find(entry => entry.type === "message");
+    log("tree result " + JSON.stringify(await c.navigateTree(first.id, { summarize: true })));
+  } });
   pi.registerTool({
     name: "finish_children", label: "Finish", description: "Synthetic child completion",
     parameters: Type.Object({ first: Type.Number(), wait: Type.Number(), other: Type.Boolean() }),
@@ -188,11 +200,24 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
     expect(compacted.pongs.filter(pong => pong === "PONG_CONTENT_5")).toHaveLength(1);
     expect(compacted.replies.filter(reply => reply === "SAW_5")).toHaveLength(1);
 
-    // No pong was ever sent while the parent was busy or compacting.
+    // Newer Pi reports the navigation through isIdle(), so the pong follows its
+    // cancellation without any turn; older Pi releases it at the next settle.
+    await parent.prompt("/treeback");
+    await vi.waitFor(async () => expect((await lines()).some(line => line.startsWith("tree result"))).toBe(true), { timeout: 10_000 });
+    if (!NEWER_PI) {
+      await sleep(1_000);
+      expect((await transcript()).replies).not.toContain("SAW_6");
+      await parent.prompt("hello");
+    }
+    await vi.waitFor(async () => expect((await transcript()).replies).toContain("SAW_6"), { timeout: 10_000 });
+    await sleep(500);
+    expect((await transcript()).replies.filter(reply => reply === "SAW_6")).toHaveLength(1);
+
+    // No pong was ever sent while the parent was busy, compacting or navigating.
     expect((await lines()).filter(line => line.startsWith("send"))).toEqual([
       "send 1 idle=true turn=true", "send 2 idle=true turn=true",
       "send 3 idle=true turn=false", "send 4 idle=true turn=false",
-      "send 5 idle=true turn=true",
+      "send 5 idle=true turn=true", "send 6 idle=true turn=true",
     ]);
   } finally {
     await parent.close();
