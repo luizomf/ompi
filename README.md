@@ -414,6 +414,17 @@ fresh-checkout setup above installs the local dependency and creates the links
 needed by `just research`; the discovery distinction remains the one documented
 in the profile map.
 
+## Delete guard
+
+`extensions/delete-guard/` runs the dotfiles `agent_delete_guard` script
+(`~/dotfiles/scripts/agent_delete_guard`, or `$AGENT_DELETE_GUARD`) before each
+`bash` tool call, the same check Claude Code runs as a PreToolUse hook. A
+recursive delete (`rm -r`, `find -delete`, `trash`) that would reach `/`, a
+home or a system directory is blocked, and the reason tells the agent what to
+do instead (`${VAR:?}`, a named directory, `trash`). Where the script isn't
+installed, as in a container, the extension does nothing. Link it into
+`~/.pi/agent/extensions/delete-guard` like tmux-status below.
+
 ## Tmux status
 
 The extension in `extensions/tmux-status/` publishes compact, best-effort Pi
