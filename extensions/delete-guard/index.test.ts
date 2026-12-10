@@ -33,3 +33,13 @@ it("allows when the guard is silent or missing", async () => {
     await guard.cleanup();
   }
 });
+
+it("holds a recursive delete when the guard fails, and nothing else", async () => {
+  const guard = await fakeGuard("exit 3");
+  try {
+    expect(checkCommand("rm -rf build", "/tmp", guard.path)).toMatch(/delete guard failed \(exit 3\)/);
+    expect(checkCommand("ls -la", "/tmp", guard.path)).toBeUndefined();
+  } finally {
+    await guard.cleanup();
+  }
+});
