@@ -11,6 +11,7 @@ it.each([
   ["scheduler", "linked"], ["subagents", "linked"],
   ["scheduler", "copied"], ["subagents", "copied"],
   ["codex-search", "linked"], ["codex-search", "copied"],
+  ["delete-guard", "linked"], ["delete-guard", "copied"],
 ])("loads %s from a %s resource directory", async (name, layout) => {
   const root = await mkdtemp(join(tmpdir(), "ompi-linked-extension-"));
   const linked = join(root, name);
