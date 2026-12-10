@@ -20,7 +20,7 @@ browsers, authenticate accounts, configure OMQueue, or load `.env` files.
 | [Chromium-based browser](https://www.chromium.org/getting-involved/download-chromium/) | Browser Fetch requires an external Chromium, Chrome, or Edge executable; it does not download one. Its local manifest declares `playwright-core ^1.55.0`, its lock currently resolves `1.61.1`, and the stricter Pi Node baseline above controls the checkout. The repository declares no universal browser release range, so verify the actual executable and run the smoke check below. |
 | Codex retrieval helper or compatible direct [Codex CLI](https://github.com/openai/codex) | The extension invokes an executable named `codex_search`, not bare `codex`. That name must provide the documented helper interface, authenticated Codex access, and `gpt-6-astra` at medium reasoning by default (or the trusted launch-environment override described below). The repository-tested helper delegates authentication and execution to a separate `codex` CLI; an all-in-one compatible CLI may instead expose the same contract directly as `codex_search`. No semantic version range is declared; local version, authentication, interface, and model-catalog checks are authoritative. A bare incompatible Codex CLI is not a substitute. |
 | `bq` and OMQueue | Scheduler requires the `bq` interface shown by `bq --help` and a configured, healthy OMQueue service. Neither has a repository semver range, and `bq` has no `--version`; `bq --help`, `omqueue status`, and `omqueue check` are the local compatibility and health sources. `bq`'s non-durable local fallback does not satisfy the Scheduler prerequisite. |
-| [omskills](https://github.com/luizomf/omskills) | Required only by skill-enabled profiles: `research` for `just research`, and `handoff`, `tmux-worker`, and `wormhole` for `just orchestrate`. Its README owns installation and compatibility guidance. |
+| [omskills](https://github.com/luizomf/omskills) | Required only by `just orchestrate`: `handoff`, `tmux-worker`, and `wormhole` for `just orchestrate`. Its README owns installation and compatibility guidance. |
 | [tmux](https://github.com/tmux/tmux) and optional `osalert` | tmux and an active tmux session are required by `just orchestrate` when using `tmux-worker` or `wormhole`, and by the optional globally installed tmux-status integration. No version range is declared; use the installed tmux interface as the compatibility source. Missing tmux makes tmux-status inert but makes those two orchestration skills unavailable. `osalert` is optional and affects only tmux-status sound. |
 
 Managed processes additionally require Unix process-group semantics; their start
@@ -58,13 +58,12 @@ ln -s "$(pwd)/extensions/codex-search" "${HOME}/.pi/agent/extensions/codex-searc
 
 Do not replace an existing real directory or link implicitly; inspect it and
 move or remove it deliberately first. Install the required omskills directories
-according to the linked repository before using `research` or `orchestrate`.
+according to the linked repository before using `orchestrate`.
 Verify those profile inputs without printing their contents:
 
 ```sh
 test -f "${HOME}/.pi/agent/extensions/browser-fetch/index.ts"
 test -f "${HOME}/.pi/agent/extensions/codex-search/index.ts"
-test -f "${HOME}/.pi/agent/skills/research/SKILL.md"
 test -f "${HOME}/.pi/agent/skills/handoff/SKILL.md"
 test -f "${HOME}/.pi/agent/skills/tmux-worker/SKILL.md"
 test -f "${HOME}/.pi/agent/skills/wormhole/SKILL.md"
@@ -214,7 +213,7 @@ tools; this map lists the additional repository resources and extension tools.
 | --- | --- | --- |
 | `just bare` | `/exit` alias only; no skills, prompt templates, or context files | No repository tool |
 | `just core` | `bare` plus [`AGENTS.md`](AGENTS.md) as an appended system prompt | No repository tool |
-| `just research` | `core`-like instructions plus the `research` skill, Browser Fetch, and Codex Search | `browser_fetch` for rendered HTTP(S) retrieval; `codex_search` for exact-URL Codex retrieval, complex research, and image generation |
+| `just research` | `core`-like instructions plus Browser Fetch and Codex Search | `browser_fetch` for rendered HTTP(S) retrieval; `codex_search` for exact-URL Codex retrieval, complex research, and image generation |
 | `just orchestrate` | `core`-like instructions plus `handoff`, `tmux-worker`, and `wormhole` skills; the latter two require an active tmux session | No repository tool beyond the `/exit` command |
 | `just scheduler` | `core`-like instructions plus Scheduler | `scheduler_submit`, `/schedule` reminders, `scheduler_cancel`, and read-only `scheduler_list` / `/schedulelist` |
 | `just managed-processes` | `core`-like instructions plus Managed Processes | `managed_process_start`, `managed_process_list`, `managed_process_output`, and `managed_process_stop` |
