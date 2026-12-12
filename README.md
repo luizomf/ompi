@@ -415,14 +415,22 @@ in the profile map.
 
 ## Delete guard
 
-`extensions/delete-guard/` runs the dotfiles `agent_delete_guard` script
-(`~/dotfiles/scripts/agent_delete_guard`, or `$AGENT_DELETE_GUARD`) before each
-`bash` tool call, the same check Claude Code runs as a PreToolUse hook. A
-recursive delete (`rm -r`, `find -delete`, `trash`) that would reach `/`, a
-home or a system directory is blocked, and the reason tells the agent what to
-do instead (`${VAR:?}`, a named directory, `trash`). Where the script isn't
-installed, as in a container, the extension does nothing. Link it into
-`~/.pi/agent/extensions/delete-guard` like tmux-status below.
+`extensions/delete-guard/` runs the dotfiles agent guards before each `bash`
+and `read` tool call, the same checks Claude Code runs as PreToolUse hooks:
+
+- `agent_delete_guard` (`~/dotfiles/scripts/agent_delete_guard`, or
+  `$AGENT_DELETE_GUARD`), on `bash`: a recursive delete (`rm -r`, `find
+  -delete`, `trash`) that would reach `/`, a home or a system directory is
+  blocked, and the reason tells the agent what to do instead (`${VAR:?}`, a
+  named directory, `trash`). If the guard fails, only recursive deletes are
+  held.
+- `agent_command_guard` (`~/dotfiles/scripts/agent_command_guard`, or
+  `$AGENT_COMMAND_GUARD`), on `bash` and `read`: commands or reads that would
+  print secret values, broad commits in shared checkouts, and `gh` writes
+  outside the owner's repositories. If it fails, the call runs.
+
+Where a script isn't installed, as in a container, its guard does nothing. Link
+the extension into `~/.pi/agent/extensions/delete-guard` like tmux-status below.
 
 ## Tmux status
 
