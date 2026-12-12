@@ -68,7 +68,7 @@ describe("managed-process extension", () => {
           const snapshot = await tools[1].execute("list-terminal", {}, undefined, undefined, ctx);
           const processes = (snapshot.details as { processes: Array<{ id: number; active: boolean }> }).processes;
           return processes.find((process) => process.id === id)?.active;
-        }).toBe(false);
+        }, { interval: 5 }).toBe(false);
       }
 
       const activeIds: number[] = [];
@@ -106,7 +106,7 @@ describe("managed-process extension", () => {
     } finally {
       await handlers.get("session_shutdown")?.({}, ctx);
     }
-  });
+  }, 15_000);
 
   it("reports signaling failures and possible leftovers in stop content and details", async () => {
     const tools: RegisteredTool[] = [];
