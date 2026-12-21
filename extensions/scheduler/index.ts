@@ -16,6 +16,7 @@ import {
   type SchedulerSubmissionResult,
   type SchedulerWake,
 } from "./scheduler.ts";
+import { createHeldDelivery } from "./held-delivery.ts";
 import { schedulerSnapshot } from "./presentation.ts";
 import { encodeSchedulerPending, SCHEDULER_STATUS_KEY } from "./scheduler-lifecycle.ts";
 
@@ -183,6 +184,21 @@ export function registerSchedulerExtension(
     const count = session?.list().length ?? 0;
     ui.setStatus("scheduler", count ? ui.theme.fg("muted", `scheduler: ${count} record${count === 1 ? "" : "s"} · /schedulelist`) : undefined);
   };
+  // Wakes and activation notices stay out of Pi's follow-up queue, whose
+  // interrupt and dequeue paths drop extension messages (#70). A wake held
+  // there keeps its delivery hold until it is sent.
+  const deliver = createHeldDelivery(pi, {
+    onSent: (message, turn) => {
+      if (turn || message.customType !== "scheduler-wake") return;
+      // Appended after an interrupt: it is in context and Pi is idle, and no
+      // turn will consume it, so release its hold now.
+      const wake = message.details as SchedulerWake;
+      const hold = deliveryHolds.get(wake.wakeId);
+      if (!hold || hold.submissionId !== wake.submissionId) return;
+      deliveryHolds.delete(wake.wakeId);
+      refreshUi();
+    },
+  });
 
   pi.registerFlag("no-scheduler", {
     description: "Disable the scheduler tool and callback endpoint for this Pi process",
@@ -321,7 +337,7 @@ export function registerSchedulerExtension(
           result.error ?? "",
         ].filter(Boolean).join("\n"), result.complete ? "info" : "warning");
         if (result.complete) {
-          pi.sendMessage({
+          deliver({
             customType: "scheduler-activated",
             content: [
               "[Schedule activated]",
@@ -337,8 +353,8 @@ export function registerSchedulerExtension(
               "Reminder prompt:",
               prompt,
             ].join("\n"),
-            display: true,
-          }, { deliverAs: "followUp", triggerTurn: true });
+            details: undefined,
+          });
         }
       } catch (error) {
         ctx.ui.notify(String(error), "error");
@@ -366,20 +382,15 @@ export function registerSchedulerExtension(
       onChange: refreshUi,
       onWake: (wake) => {
         // Keep delivery alive until this exact wake has entered model context
-        // and the session is idle. A follow-up can run without agent_start;
-        // conversely, a new agent_start hook can precede stale settled events.
+        // and the session is idle, including while it is held for a busy
+        // session. A new agent_start hook can precede stale settled events.
         const hold = {
           submissionId: wake.submissionId, pendingSince: Date.now(), delivering: true, consumed: false,
         };
         deliveryHolds.set(wake.wakeId, hold);
         refreshUi();
         try {
-          pi.sendMessage({
-            customType: "scheduler-wake",
-            content: formatSchedulerWake(wake),
-            display: true,
-            details: wake,
-          }, { deliverAs: "followUp", triggerTurn: true });
+          deliver({ customType: "scheduler-wake", content: formatSchedulerWake(wake), details: wake });
           hold.delivering = false;
         } catch (error) {
           deliveryHolds.delete(wake.wakeId);

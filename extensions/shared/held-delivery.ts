@@ -1,64 +1,86 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { TerminalResult } from "./controller.ts";
 
-const PONG_TYPE = "subagent-pong";
 const RETRY_MS = 500;
 
-type PongMessage = { content: string; details: unknown };
+export interface HeldMessage {
+  customType: string;
+  content: string;
+  details: unknown;
+}
+
+export interface HeldDeliveryOptions {
+  /** Called after each send; `turn` is false when the message was appended without one. */
+  onSent?: (message: HeldMessage, turn: boolean) => void;
+}
 
 /**
- * Deliver each async completion pong exactly once, outside Pi's follow-up queue.
+ * Deliver each turn-triggering extension message exactly once, outside Pi's
+ * follow-up queue.
  *
- * A follow-up queued while the parent is busy can be dropped: Pi's interrupt
- * and dequeue paths clear that queue and restore only user text (#66). So the
- * extension never sends a pong while the parent is busy. It holds pongs and,
- * once the parent settles idle, sends one as its own turn; that turn settles
- * before the next is sent. After an interrupted run, every held pong is
- * appended to the conversation without starting a turn, so the result is
- * delivered and the interrupt stands.
+ * A follow-up queued while the session is busy can be dropped: Pi's interrupt
+ * and dequeue paths clear that queue and restore only user text (#66, #70). So
+ * this never sends while the session is busy. It holds messages and, once the
+ * session settles idle, sends one as its own turn; that turn settles before the
+ * next is sent. After an interrupted run, every held message is appended to the
+ * conversation without starting a turn, so it is delivered and the interrupt
+ * stands.
  *
  * Compaction and tree navigation rewrite the conversation while no run is
  * active. Newer Pi reports them through `isIdle()`; older Pi reports idle, so
  * there the `session_before_*` event starts a hold that ends with the result
- * event, the event's abort signal, or the next settle. While pongs are held
+ * event, the event's abort signal, or the next settle. While messages are held
  * and no run is active, delivery is re-checked shortly, so a cancelled or
  * failed operation that emits no result event does not strand them.
+ *
+ * Each extension owns its own instance. When two have messages at the same
+ * settle, each sends one turn; Pi runs them one after another.
  */
-export function createPongDelivery(
+export function createHeldDelivery(
   pi: ExtensionAPI,
-  build: (pong: TerminalResult) => PongMessage,
-): (pong: TerminalResult) => void {
-  const held: PongMessage[] = [];
+  options: HeldDeliveryOptions = {},
+): (message: HeldMessage) => void {
+  const held: HeldMessage[] = [];
   // Set synchronously when this module starts a turn, before Pi's agent_start.
   let busy = false;
   let ctx: ExtensionContext | undefined;
   let lastStopAborted = false;
   let maintenance = false;
 
-  const send = (message: PongMessage, triggerTurn: boolean) => {
+  const send = (message: HeldMessage, turn: boolean) => {
     pi.sendMessage(
-      { customType: PONG_TYPE, content: message.content, display: true, details: message.details },
-      triggerTurn ? { triggerTurn: true } : {},
+      { customType: message.customType, content: message.content, display: true, details: message.details },
+      turn ? { triggerTurn: true } : {},
     );
+    options.onSent?.(message, turn);
+  };
+
+  const startTurn = (message: HeldMessage) => {
+    busy = true;
+    try {
+      send(message, true);
+    } catch (error) {
+      busy = false;
+      throw error;
+    }
   };
 
   const startNext = () => {
     const next = held.shift();
     if (!next) return;
-    busy = true;
     try {
-      send(next, true);
+      startTurn(next);
     } catch (error) {
-      busy = false;
       held.unshift(next);
       throw error;
     }
   };
 
+  const ready = () => !busy && !maintenance && (ctx?.isIdle() ?? true);
+
   let retry: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
     if (busy || held.length === 0) return;
-    if (maintenance || !(ctx?.isIdle() ?? true)) {
+    if (!ready()) {
       retry ??= setTimeout(() => {
         retry = undefined;
         release();
@@ -109,7 +131,7 @@ export function createPongDelivery(
 
   pi.on("agent_settled", (event, current) => {
     ctx = current;
-    // A stale settled hook can arrive after a new run started.
+    // A stale settled hook, or another extension's turn, can make Pi busy here.
     if (!current.isIdle()) return;
     const aborted = (event as { aborted?: boolean }).aborted ?? lastStopAborted;
     lastStopAborted = false;
@@ -131,8 +153,14 @@ export function createPongDelivery(
     ctx = undefined;
   });
 
-  return (pong) => {
-    held.push(build(pong));
+  return (message) => {
+    // An idle session takes the message at once; a failed send stays the
+    // caller's error and is not retried.
+    if (held.length === 0 && ready()) {
+      startTurn(message);
+      return;
+    }
+    held.push(message);
     release();
   };
 }

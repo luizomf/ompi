@@ -62,10 +62,24 @@ async function runQueuedInvocation(invocation: BqInvocation): Promise<void> {
   });
 }
 
+// Pi runs every handler an extension registers for an event, in order; the
+// scheduler and its held delivery both listen to some of the same events.
+function eventHub() {
+  const registered = new Map<string, Array<(...args: any[]) => unknown>>();
+  return {
+    on: (name: string, handler: (...args: any[]) => unknown) => {
+      registered.set(name, [...(registered.get(name) ?? []), handler]);
+    },
+    get: (name: string) => registered.has(name)
+      ? async (...args: any[]) => { for (const handler of registered.get(name)!) await handler(...args); }
+      : undefined,
+  };
+}
+
 describe("scheduler extension", () => {
   it.each([true, false])("publishes pending RPC status even with hasUI=%s, through callback delivery and shutdown", async (hasUI) => {
     const tools = new Map<string, RegisteredTool>();
-    const events = new Map<string, (event: unknown, ctx: ExtensionContext) => Promise<void>>();
+    const events = eventHub();
     const statuses: SchedulerPending[] = [];
     const setStatus = vi.fn((key: string, text: unknown) => {
       expect(key).toBe(SCHEDULER_STATUS_KEY);
@@ -81,7 +95,7 @@ describe("scheduler extension", () => {
     const pi = {
       registerFlag: () => {}, getFlag: () => false, registerMessageRenderer: () => {}, registerCommand: () => {},
       registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool), sendMessage,
-      on: (name: string, handler: (event: unknown, ctx: ExtensionContext) => Promise<void>) => events.set(name, handler),
+      on: events.on,
     } as unknown as ExtensionAPI;
     registerSchedulerExtension(pi, { runBq: async (call) => {
       // Pending must already have been sent over setStatus before acceptance work starts.
@@ -109,7 +123,7 @@ describe("scheduler extension", () => {
       await events.get("agent_settled")!({}, ctx);
       expect(duringDelivery).toEqual([2, 1]);
       expect(statuses.at(-1)).toEqual({ count: 0, pendingIds: [], omitted: 0 });
-      expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ customType: "scheduler-wake" }), { deliverAs: "followUp", triggerTurn: true });
+      expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ customType: "scheduler-wake" }), { triggerTurn: true });
       const next = await tools.get("scheduler_submit")!.execute("next", {
         reentryPrompt: "Cancel future work", timing: { in: "1m", every: "1m", count: 2 },
       }, undefined, undefined, ctx);
@@ -129,7 +143,7 @@ describe("scheduler extension", () => {
 
   it.each(["deferred", "synchronous", "throwing"])("keeps wake delivery through the old settle boundary (%s sendMessage)", async (delivery) => {
     const tools = new Map<string, RegisteredTool>();
-    const events = new Map<string, (event: unknown, ctx: ExtensionContext) => void | Promise<void>>();
+    const events = eventHub();
     let latest: SchedulerPending | undefined;
     let idle = true;
     let sent: object;
@@ -142,7 +156,7 @@ describe("scheduler extension", () => {
     const pi = {
       registerFlag: () => {}, getFlag: () => false, registerMessageRenderer: () => {}, registerCommand: () => {},
       registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
-      on: (name: string, handler: (event: unknown, ctx: ExtensionContext) => void | Promise<void>) => events.set(name, handler),
+      on: events.on,
       sendMessage: (message: object) => {
         sent = message;
         expect(latest?.count).toBe(1);
@@ -185,21 +199,74 @@ describe("scheduler extension", () => {
     expect(latest).toEqual({ count: 0, pendingIds: [], omitted: 0 });
   });
 
+  it.each([false, true])("holds a wake that arrives while Pi is busy outside the follow-up queue (interrupted: %s)", async (interrupted) => {
+    const tools = new Map<string, RegisteredTool>();
+    const events = eventHub();
+    let latest: SchedulerPending | undefined;
+    let idle = true;
+    const sent: Array<{ message: Record<string, unknown>; options: unknown }> = [];
+    const ctx = {
+      cwd: tmpdir(), mode: "rpc", hasUI: false, isIdle: () => idle,
+      ui: { setStatus: (_key: string, text: string) => { latest = parseSchedulerPending(text); } },
+    } as unknown as ExtensionContext;
+    let invocation!: BqInvocation;
+    const pi = {
+      registerFlag: () => {}, getFlag: () => false, registerMessageRenderer: () => {}, registerCommand: () => {},
+      registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool), on: events.on,
+      sendMessage: (message: Record<string, unknown>, options: unknown) => { sent.push({ message, options }); },
+    } as unknown as ExtensionAPI;
+    registerSchedulerExtension(pi, { runBq: async (call) => {
+      invocation = call;
+      return { code: 0, signal: null, cancelled: false, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false };
+    } });
+    try {
+      await events.get("session_start")!({}, ctx);
+      idle = false;
+      await events.get("agent_start")!({}, ctx);
+      await tools.get("scheduler_submit")!.execute("submit", { reentryPrompt: "Check callback" }, undefined, undefined, ctx);
+      await runQueuedInvocation(invocation);
+      // Pi's Esc and dequeue would drop a queued follow-up and strand its hold (#70).
+      expect(sent).toEqual([]);
+      expect(latest?.count).toBe(1);
+      await events.get("message_end")!({ message: { role: "assistant", stopReason: interrupted ? "aborted" : "stop" } }, ctx);
+      idle = true;
+      await events.get("agent_settled")!({}, ctx);
+      expect(sent).toEqual([{
+        message: expect.objectContaining({ customType: "scheduler-wake", display: true }),
+        options: interrupted ? {} : { triggerTurn: true },
+      }]);
+      if (!interrupted) {
+        // Its own turn consumes it; the hold lasts until that turn settles.
+        expect(latest?.count).toBe(1);
+        idle = false;
+        await events.get("agent_start")!({}, ctx);
+        await events.get("message_start")!({ message: { role: "custom", ...sent[0].message } }, ctx);
+        await events.get("message_end")!({ message: { role: "assistant", stopReason: "stop" } }, ctx);
+        idle = true;
+        await events.get("agent_settled")!({}, ctx);
+      }
+      // Appended after an interrupt, no turn will consume it: released at once.
+      expect(latest).toEqual({ count: 0, pendingIds: [], omitted: 0 });
+    } finally {
+      await events.get("session_shutdown")!({}, ctx);
+    }
+  });
+
   it("shows session-local records in the agent list, human command, and footer without Queue reads", async () => {
     initTheme(undefined, false);
     const tools = new Map<string, RegisteredTool>();
     const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>();
-    const events = new Map<string, (event: unknown, ctx: ExtensionContext) => Promise<void>>();
+    const events = eventHub();
     const notify = vi.fn();
     const setStatus = vi.fn();
     const sendMessage = vi.fn();
-    const ctx = { cwd: tmpdir(), hasUI: true, ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text } } } as unknown as ExtensionContext;
+    const ctx = { cwd: tmpdir(), hasUI: true, isIdle: () => true, ui: { notify, setStatus, theme: { fg: (_: string, text: string) => text } } } as unknown as ExtensionContext;
     const invocations: BqInvocation[] = [];
     const pi = {
       registerFlag: () => {}, getFlag: () => false, registerMessageRenderer: () => {}, sendMessage,
       registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
       registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => commands.set(name, command),
-      on: (name: string, handler: (event: unknown, ctx: ExtensionContext) => Promise<void>) => events.set(name, handler),
+      on: events.on,
     } as unknown as ExtensionAPI;
     registerSchedulerExtension(pi, { runBq: async (call) => {
       invocations.push(call);
@@ -280,16 +347,16 @@ describe("scheduler extension", () => {
 
   it("bounds list output and lets humans and agents reach remaining records without Queue reads", async () => {
     const tools: RegisteredTool[] = [];
-    const events = new Map<string, () => Promise<void>>();
+    const events = eventHub();
     let showList: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
     const notify = vi.fn();
-    const ctx = { cwd: tmpdir(), ui: { notify }, hasUI: false } as unknown as ExtensionContext;
+    const ctx = { cwd: tmpdir(), ui: { notify }, hasUI: false, isIdle: () => true } as unknown as ExtensionContext;
     let calls = 0;
     const pi = {
       registerFlag: () => {}, getFlag: () => false, registerMessageRenderer: () => {},
       registerTool: (tool: RegisteredTool) => tools.push(tool),
       registerCommand: (name: string, command: { handler: typeof showList }) => { if (name === "schedulelist") showList = command.handler; },
-      on: (name: string, handler: () => Promise<void>) => events.set(name, handler),
+      on: events.on,
     } as unknown as ExtensionAPI;
     registerSchedulerExtension(pi, { runBq: async () => {
       calls++;
@@ -344,7 +411,7 @@ describe("scheduler extension", () => {
 
   it.each([true, false])("announces /schedule activation only after complete creation (%s)", async (complete) => {
     let handler: ((prompt: string, ctx: ExtensionContext) => Promise<void>) | undefined;
-    const events = new Map<string, () => Promise<void>>();
+    const events = eventHub();
     const notify = vi.fn();
     const sendMessage = vi.fn();
     const schedule = vi.spyOn(SchedulerSession.prototype, "scheduleReminders")
@@ -355,7 +422,7 @@ describe("scheduler extension", () => {
       registerCommand: (name: string, command: { handler: typeof handler }) => {
         if (name === "schedule") handler = command.handler;
       },
-      on: (name: string, callback: () => Promise<void>) => events.set(name, callback),
+      on: events.on,
     } as unknown as ExtensionAPI;
     registerSchedulerExtension(pi);
     try {
@@ -368,7 +435,7 @@ describe("scheduler extension", () => {
         expect(sendMessage).toHaveBeenCalledTimes(1);
         const [message, delivery] = sendMessage.mock.calls[0];
         expect(message).toMatchObject({ customType: "scheduler-activated", display: true });
-        expect(delivery).toEqual({ deliverAs: "followUp", triggerTurn: true });
+        expect(delivery).toEqual({ triggerTurn: true });
         // Assert activation meaning and literal user input, not the notice layout.
         expect(message.content).toContain(prompt);
         expect(message.content).toMatch(/24 hourly reminders/);
@@ -388,7 +455,7 @@ describe("scheduler extension", () => {
   });
   it("disables the callback endpoint and tool with --no-scheduler", async () => {
     const tools: RegisteredTool[] = [];
-    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const handlers = eventHub();
     const flags: Array<{ name: string; options: Record<string, unknown> }> = [];
     let activeTools = ["read", "scheduler_submit", "scheduler_cancel", "scheduler_list"];
     const commands: Array<(args: string, ctx: ExtensionContext) => Promise<void>> = [];
@@ -401,7 +468,7 @@ describe("scheduler extension", () => {
       setActiveTools: (names: string[]) => { activeTools = names; },
       registerTool: (tool: RegisteredTool) => tools.push(tool),
       registerMessageRenderer: () => {},
-      on: (event: string, handler: (...args: unknown[]) => unknown) => handlers.set(event, handler),
+      on: handlers.on,
     } as unknown as ExtensionAPI;
 
     registerSchedulerExtension(pi);
@@ -625,7 +692,7 @@ describe("scheduler extension", () => {
   it("submits through the Pi tool and injects the callback as a visible follow-up wake", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "ompi-scheduler-index-"));
     const tools: RegisteredTool[] = [];
-    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const handlers = eventHub();
     const messages: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
     let invocation: BqInvocation | undefined;
     const pi = {
@@ -633,13 +700,13 @@ describe("scheduler extension", () => {
       getFlag: () => false,
       registerTool: (tool: RegisteredTool) => tools.push(tool),
       registerMessageRenderer: () => {},
-      on: (event: string, handler: (...args: unknown[]) => unknown) => handlers.set(event, handler),
+      on: handlers.on,
       registerCommand: () => {},
       sendMessage: (message: Record<string, unknown>, options: Record<string, unknown>) => {
         messages.push({ message, options });
       },
     } as unknown as ExtensionAPI;
-    const ctx = { cwd } as ExtensionContext;
+    const ctx = { cwd, isIdle: () => true } as unknown as ExtensionContext;
 
     registerSchedulerExtension(pi, {
       runBq: async (candidate) => {
@@ -700,7 +767,7 @@ describe("scheduler extension", () => {
       await runQueuedInvocation(invocation);
 
       expect(messages).toHaveLength(1);
-      expect(messages[0].options).toEqual({ deliverAs: "followUp", triggerTurn: true });
+      expect(messages[0].options).toEqual({ triggerTurn: true });
       expect(messages[0].message).toMatchObject({ customType: "scheduler-wake", display: true });
       expect(messages[0].message.content).toContain("[SCHEDULER WAKE]");
       expect(messages[0].message.content).toContain(

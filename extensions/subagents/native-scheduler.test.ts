@@ -8,12 +8,13 @@ import { SubagentController, type TerminalResult } from "./controller.ts";
 import { buildChildInvocation, RpcSubprocess } from "./rpc-child.ts";
 
 const execute = promisify(execFile);
-const PI_CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
+// The locked Pi by default; OMPI_NATIVE_PI_CLI checks another runtime by hand.
+const PI_CLI = process.env.OMPI_NATIVE_PI_CLI ?? resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 
 // A real RPC Pi and scheduler endpoint, with only Queue acceptance and the model
 // replaced. The test explicitly runs the captured callback runner after idle.
 const fixture = `
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
@@ -22,17 +23,20 @@ export default function (pi) {
   let woke = false;
   let race = false;
   let duringAcceptance = false;
-  let releaseSettlement;
+  // Holds the old settled event open until the test has run the callback.
   pi.on("agent_settled", async () => {
     if (race && !woke) {
       writeFileSync(process.env.OMPI_SCHEDULER_CAPTURE + ".settling", "yes");
-      await new Promise(resolve => { releaseSettlement = resolve; });
+      const release = process.env.OMPI_SCHEDULER_CAPTURE + ".release";
+      await new Promise(resolve => {
+        const check = () => existsSync(release) ? resolve() : setTimeout(check, 20);
+        check();
+      });
     }
   });
   registerSchedulerExtension({ ...pi, sendMessage(message, options) {
     if (message.customType === "scheduler-wake") woke = true;
     pi.sendMessage(message, options);
-    if (woke) releaseSettlement?.();
   } }, { runBq: async (invocation) => {
     writeFileSync(process.env.OMPI_SCHEDULER_CAPTURE, JSON.stringify(invocation.args));
     if (duringAcceptance) {
@@ -136,16 +140,18 @@ it("retains a real idle scheduler child, wakes it through steering and callback,
     expect(controller.list()[1]).toMatchObject({ state: "interrupted", active: false });
     expect(pongs[1]).toMatchObject({ outcome: "interrupted", error: expect.stringContaining("Queue") });
 
-    // Force callback delivery during an async settled hook: the old settled
-    // event must not close the child before its queued callback turn starts.
+    // Force the callback during an async settled hook: the old settled event
+    // must not close the child before the held wake's own turn starts.
     await controller.start({ ...input, prompt: "SETTLEMENT_RACE: schedule one heartbeat" });
     await vi.waitFor(async () => expect(await readFile(capture + ".settling", "utf8")).toBe("yes"), { timeout: 10_000 });
     const raceArgs: string[] = JSON.parse(await readFile(capture, "utf8"));
     const raceRunner = raceArgs.slice(raceArgs.indexOf("--") + 1);
     await execute(raceRunner[0], raceRunner.slice(1), { cwd });
+    await writeFile(capture + ".release", "yes");
     await vi.waitFor(() => expect(pongs[2]).toMatchObject({ outcome: "completed", finalText: "CALLBACK_PROCESSED" }), { timeout: 5_000 });
 
-    // Follow-ups can be consumed inside the existing run, without agent_start.
+    // A callback during bq acceptance arrives mid-run: it is held, then sent
+    // as its own turn once the run settles, and the child waits for it.
     await controller.start({ ...input, prompt: "DURING_ACCEPTANCE: schedule one heartbeat" });
     await vi.waitFor(() => expect(pongs[3]).toMatchObject({ outcome: "completed", finalText: "CALLBACK_PROCESSED" }), { timeout: 10_000 });
   } finally {

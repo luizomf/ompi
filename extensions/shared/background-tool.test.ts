@@ -116,9 +116,40 @@ describe("background tool wrapper", () => {
           resultDetails: { source: "primary" },
         },
       },
-      options: { deliverAs: "followUp", triggerTurn: true },
+      options: { triggerTurn: true },
     });
     expect(messages[0].message.content).toMatch(/delivered to its owning live Pi session/i);
+  });
+
+  it("holds a result that completes while Pi is busy and starts its own turn once Pi settles idle", async () => {
+    const { pi, messages, handlers } = setup();
+    const completion = deferred<AgentToolResult<undefined>>();
+    const original: ToolDefinition<typeof Params, undefined> = {
+      name: "slow_search",
+      label: "Slow Search",
+      description: "Search slowly",
+      parameters: Params,
+      async execute() {
+        return completion.promise;
+      },
+    };
+    const wrapped = createBackgroundToolManager(pi, { namespace: "test" }).wrapTool(original);
+    let idle = false;
+    const ctx = { cwd: "/repo", isIdle: () => idle } as unknown as ExtensionContext;
+    const emit = async (event: string, payload: unknown = {}) => {
+      for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
+    };
+
+    await emit("session_start");
+    await emit("agent_start");
+    await wrapped.execute("call-1", { query: "bash" }, undefined, undefined, ctx);
+    completion.resolve({ content: [{ type: "text", text: "done" }], details: undefined });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Never queued as a follow-up: Pi's Esc and dequeue would drop it (#70).
+    expect(messages).toEqual([]);
+    idle = true;
+    await emit("agent_settled", {});
+    expect(messages).toEqual([expect.objectContaining({ options: { triggerTurn: true } })]);
   });
 
   it("qualifies a later failure result by the owning live session", async () => {
@@ -273,6 +304,7 @@ describe("background tool wrapper", () => {
     const wrapped = manager.wrapTool(original);
     const ctx = {
       cwd: "/repo",
+      isIdle: () => true,
       ui: {
         theme: { fg: (color: string, text: string) => `[${color}]${text}` },
         setStatus: (key: string, value: string | undefined) => statuses.push([key, value]),

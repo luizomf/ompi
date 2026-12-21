@@ -28,9 +28,13 @@ session remains live.
 _Avoid_: Completion, scheduler acceptance
 
 **Background result**:
-Outside print mode, the wrapper's single follow-up message after an accepted
-operation completes or fails, delivered only by the owning live Pi session and
-worded to preserve that boundary. Full text remains in model context while the
+Outside print mode, the wrapper's single message after an accepted operation
+completes or fails, delivered only by the owning live Pi session and worded to
+preserve that boundary. It never enters Pi's follow-up queue, whose interrupt
+and dequeue paths drop extension messages: an idle session takes it as its own
+turn, a busy one holds it until it settles idle, and after an interrupted run
+it is appended without a turn (the shared held delivery, see Implementation
+ownership). Full text remains in model context while the
 TUI collapses it by default. In print mode, the same underlying result returns
 directly from the original tool call instead.
 _Avoid_: Scheduler wake, pong, polling response
@@ -77,8 +81,10 @@ _Avoid_: Scheduler wake, pong, polling response
 
 ## Implementation ownership
 
-The canonical wrapper source is `extensions/shared/background-tool.ts`. Eligible
-extension directories expose relative `background-tool.ts` symlink aliases so
+The canonical wrapper source is `extensions/shared/background-tool.ts`; it
+delivers results through `extensions/shared/held-delivery.ts`, which subagent
+pongs and scheduler wakes also use. Eligible extension directories expose
+relative `background-tool.ts` and `held-delivery.ts` symlink aliases so
 imports remain loadable when those directories are themselves reached through
 Pi's global extension symlinks. Browser Fetch uses the wrapper as a read-only
 tool. It attempts valid user-authorized HTTP and HTTPS destinations through a
@@ -124,4 +130,4 @@ sleep, or poll for the background result. When multiple operations are
 independently useful and have non-overlapping effects, it starts their calls
 without awaiting earlier results so Pi can run sibling tool calls concurrently.
 It may then continue useful independent work; otherwise it ends its response so
-the later results can enter the conversation as follow-up turns.
+the later results can enter the conversation as their own turns.
