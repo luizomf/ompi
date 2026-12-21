@@ -176,6 +176,35 @@ describe("held delivery", () => {
     expect(sent()).toEqual([[1, TURN]]); // only the failed attempt
   });
 
+  it("starts one turn per settle across instances, so an interrupt of it stops the rest", async () => {
+    const handlers = new Map<string, Handler[]>();
+    let idle = false;
+    const sendMessage = vi.fn();
+    const pi = {
+      sendMessage,
+      on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
+    } as unknown as ExtensionAPI;
+    const first = createHeldDelivery(pi);
+    const second = createHeldDelivery(pi);
+    const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
+    // Like Pi, one event object reaches every handler.
+    const emit = async (name: string, event: unknown = {}) => {
+      for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+    };
+    await emit("agent_start");
+    first({ customType: "a", content: "a", details: undefined });
+    second({ customType: "b", content: "b", details: undefined });
+    idle = true; // newer Pi: a turn started inside agent_settled is deferred
+    await emit("agent_settled", {});
+    expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN]]);
+    idle = false;
+    await emit("agent_start");
+    await emit("message_end", { message: { role: "assistant", stopReason: "aborted" } });
+    idle = true;
+    await emit("agent_settled", {});
+    expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN], ["b", {}]]);
+  });
+
   it("discards held messages on shutdown", async () => {
     const { send, emit, start, settle, sent } = setup();
     await start();

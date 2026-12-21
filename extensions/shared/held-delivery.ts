@@ -2,6 +2,14 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const RETRY_MS = 500;
 
+// Every extension's agent_settled handlers receive the same event object.
+// Newer Pi defers a turn started inside agent_settled and still reports idle
+// meanwhile, so each instance with held messages would start one, and an
+// interrupt of the first could not stop the rest. The first instance to claim
+// a settle starts the only turn; the others wait for that turn's settle.
+const CLAIMS = Symbol.for("ompi.held-delivery.settle-claims");
+const settleClaims = ((globalThis as Record<symbol, unknown>)[CLAIMS] ??= new WeakSet<object>()) as WeakSet<object>;
+
 export interface HeldMessage {
   customType: string;
   content: string;
@@ -32,8 +40,8 @@ export interface HeldDeliveryOptions {
  * and no run is active, delivery is re-checked shortly, so a cancelled or
  * failed operation that emits no result event does not strand them.
  *
- * Each extension owns its own instance. When two have messages at the same
- * settle, each sends one turn; Pi runs them one after another.
+ * Each extension owns its own instance; at most one of them starts a turn per
+ * settle.
  */
 export function createHeldDelivery(
   pi: ExtensionAPI,
@@ -141,6 +149,8 @@ export function createHeldDelivery(
       for (const message of held.splice(0)) send(message, false);
       return;
     }
+    if (held.length === 0 || settleClaims.has(event as object)) return;
+    settleClaims.add(event as object);
     startNext();
   });
 

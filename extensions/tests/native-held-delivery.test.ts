@@ -29,7 +29,8 @@ export default function (pi) {
   let ctx;
   pi.on("session_start", (_event, current) => { ctx = current; });
   const logged = { ...pi, sendMessage(message, options) {
-    log("send " + message.customType + " idle=" + ctx.isIdle() + " turn=" + Boolean(options?.triggerTurn));
+    const marker = String(message.content).match(/(?:WAKE|RESULT)_[A-Z]+/)?.[0];
+    log("send " + marker + " idle=" + ctx.isIdle() + " turn=" + Boolean(options?.triggerTurn));
     pi.sendMessage(message, options);
   } };
   registerSchedulerExtension(logged, { runBq: async (invocation) => {
@@ -70,9 +71,13 @@ export default function (pi) {
         stopReason: calls ? "toolUse" : "stop", timestamp: Date.now() };
       const stream = createAssistantMessageEventStream();
       const afterTools = !calls && last.role === "toolResult";
-      // HOLD: after the tools, keep the model streaming until the run is aborted.
-      if (afterTools && JSON.stringify(context.messages).includes("HOLD")) {
-        log("model waiting");
+      const prompt = [...context.messages].reverse().map(m => JSON.stringify(m)).find(t => /GO \\w/.test(t));
+      // Keep the model streaming until the run is aborted: right after the
+      // tools, or in the first delivery turn.
+      const waiting = afterTools && prompt.includes("ABORT_AFTER_TOOLS") ? "model waiting"
+        : marker && prompt.includes("ABORT_DELIVERY") ? "delivery waiting" : undefined;
+      if (waiting) {
+        log(waiting);
         stream.push({ type: "start", partial: { ...message, content: [] } });
         const abort = () => {
           const aborted = { ...message, content: [], stopReason: "aborted", errorMessage: "Request was aborted" };
@@ -170,7 +175,7 @@ it(`never queues a scheduler wake or background result while Pi ${PI_VERSION} is
 
     // Interrupt the model while both results are held: each is appended once,
     // no turn starts after the interrupt, and the wake's keepalive is released.
-    await parent.prompt("GO B HOLD");
+    await parent.prompt("GO B ABORT_AFTER_TOOLS");
     await vi.waitFor(async () => expect(await lines()).toContain("model waiting"), { timeout: 10_000 });
     await vi.waitFor(async () => expect((await lines()).filter(line => line === "background finished")).toHaveLength(2), { timeout: 10_000 });
     await parent.request({ type: "abort" });
@@ -181,13 +186,25 @@ it(`never queues a scheduler wake or background result while Pi ${PI_VERSION} is
     expect(interrupted.replies.filter(reply => reply.endsWith("_B"))).toEqual([]);
     expect(pending).toBe(0);
 
-    // Nothing was ever sent while Pi was busy.
-    expect((await lines()).filter(line => line.startsWith("send")).sort()).toEqual([
-      "send background-fixture idle=true turn=false",
-      "send background-fixture idle=true turn=true",
-      "send scheduler-wake idle=true turn=false",
-      "send scheduler-wake idle=true turn=true",
-    ]);
+    // Both extensions release at the same settle. Interrupting the first
+    // delivery turn must also stop the other one from starting a turn.
+    await parent.prompt("GO C ABORT_DELIVERY");
+    await vi.waitFor(async () => expect(await lines()).toContain("delivery waiting"), { timeout: 10_000 });
+    await parent.request({ type: "abort" });
+    await vi.waitFor(async () => expect((await transcript()).delivered).toEqual(expect.arrayContaining(["WAKE_C", "RESULT_C"])), { timeout: 10_000 });
+    await sleep(1_000);
+    const second = await transcript();
+    expect(second.delivered.filter(marker => marker.endsWith("_C")).sort()).toEqual(["RESULT_C", "WAKE_C"]);
+    expect(second.replies.filter(reply => reply.endsWith("_C"))).toEqual([]);
+    expect((await lines()).filter(line => line === "delivery waiting")).toHaveLength(1);
+    expect(pending).toBe(0);
+
+    // Nothing was ever sent while Pi was busy, and each result was sent once.
+    const sends = (await lines()).filter(line => line.startsWith("send"));
+    expect(sends.filter(line => !line.includes("idle=true"))).toEqual([]);
+    expect(sends.map(line => line.split(" ")[1]).sort()).toEqual(["RESULT_A", "RESULT_B", "RESULT_C", "WAKE_A", "WAKE_B", "WAKE_C"]);
+    expect(sends.filter(line => /_[AC] /.test(line) && line.endsWith("turn=false"))).toHaveLength(1);
+    expect(sends.filter(line => line.includes("_B ")).every(line => line.endsWith("turn=false"))).toBe(true);
   } finally {
     await parent.close();
     await rm(root, { recursive: true, force: true });
