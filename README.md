@@ -391,7 +391,9 @@ OMQueue.
 Each process has a ten-minute timeout, captures at most 48,000 stdout bytes and a
 2,000-byte stderr tail, and drains both streams. On cancellation, timeout, or
 leader exit, it attempts best-effort process-group termination where supported
-and falls back to signaling the direct child; cleanup is not guaranteed.
+and falls back to signaling the direct child; if Pi exits first, the group gets
+SIGKILL at exit. Descendants that start their own session or process group are
+outside that group and may survive; cleanup is not guaranteed.
 Startup, unavailable-helper, timeout, stdin, and nonzero-exit failures include
 bounded diagnostics and actionable invocation context. A failure must be
 mentioned in the next user-facing response without abandoning otherwise useful
