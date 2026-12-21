@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { RpcSubprocess } from "../subagents/rpc-child.ts";
 
@@ -210,3 +212,33 @@ it(`never queues a scheduler wake or background result while Pi ${PI_VERSION} is
     await rm(root, { recursive: true, force: true });
   }
 }, 40_000);
+
+// Print mode on Pi 0.81.1 exits without waiting for a turn started inside
+// agent_settled, so a wake held until then was lost; there it must take the
+// follow-up queue, which drains within the run.
+it(`processes a scheduler wake that arrives mid-run in print mode on Pi ${PI_VERSION}`, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ompi-native-held-print-")));
+  const agentDir = join(root, "agent");
+  const sessions = join(root, "sessions");
+  const extension = join(root, "fixture.ts");
+  const log = join(root, "delivery.log");
+  await mkdir(agentDir);
+  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
+  await writeFile(extension, fixture);
+  await writeFile(log, "");
+  try {
+    const run = promisify(execFile)(process.execPath, [PI_CLI, "-p", "GO P", "--no-extensions", "--extension", extension,
+      "--model", "fixture/model", "--thinking", "off", "--tools", "scheduler_submit,bg_probe"], {
+      cwd: root,
+      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions,
+        PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", OMPI_DELIVERY_LOG: log },
+      timeout: 20_000,
+    });
+    run.child.stdin?.end(); // print mode reads piped stdin until EOF
+    const { stdout } = await run;
+    expect(await readFile(log, "utf8")).toContain("wake received");
+    expect(stdout).toContain("SAW_WAKE_P");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -42,6 +42,11 @@ export interface HeldDeliveryOptions {
  *
  * Each extension owns its own instance; at most one of them starts a turn per
  * settle.
+ *
+ * Print mode has no interrupt or dequeue, and the locked Pi 0.81.1 does not
+ * wait for a turn started inside agent_settled before print mode exits. There
+ * every message goes straight to the follow-up queue, which drains within the
+ * current run.
  */
 export function createHeldDelivery(
   pi: ExtensionAPI,
@@ -54,10 +59,10 @@ export function createHeldDelivery(
   let lastStopAborted = false;
   let maintenance = false;
 
-  const send = (message: HeldMessage, turn: boolean) => {
+  const send = (message: HeldMessage, turn: boolean, followUp = false) => {
     pi.sendMessage(
       { customType: message.customType, content: message.content, display: true, details: message.details },
-      turn ? { triggerTurn: true } : {},
+      followUp ? { deliverAs: "followUp", triggerTurn: true } : turn ? { triggerTurn: true } : {},
     );
     options.onSent?.(message, turn);
   };
@@ -164,6 +169,10 @@ export function createHeldDelivery(
   });
 
   return (message) => {
+    if (ctx?.mode === "print") {
+      send(message, true, true);
+      return;
+    }
     // An idle session takes the message at once; a failed send stays the
     // caller's error and is not retried.
     if (held.length === 0 && ready()) {

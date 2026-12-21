@@ -689,7 +689,7 @@ describe("scheduler extension", () => {
     expect(expandedWake).toContain("FULL WAKE RESULT");
   });
 
-  it("submits through the Pi tool and injects the callback as a visible follow-up wake", async () => {
+  it("submits through the Pi tool and injects the callback as a visible wake", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "ompi-scheduler-index-"));
     const tools: RegisteredTool[] = [];
     const handlers = eventHub();

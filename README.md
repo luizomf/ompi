@@ -562,16 +562,16 @@ pi --no-scheduler -p "Só teste. Responda OK"
 
 `/schedule PROMPT` creates exactly 24 hourly reminders, first after one hour
 (rounded up to a whole minute). Creation runs directly in the extension, then a
-successful creation immediately sends the agent an activation
-notice with the literal prompt, cancellation ID, and completion/cancel/OK
-instruction. It explains that this is a precaution for work already explained or
-in progress, not a new task or a request to restart completed work. The notice
-triggers a turn when idle and, when busy, waits outside Pi's follow-up queue
-until the session settles; it does not consume any of the 24 reminders. Incomplete creation only reports its existing UI warning,
-not a successful activation notice. It uses the existing configured `bq`/OMQueue
-backend, not local timers. Each scheduler
-wake carries the literal prompt and this suffix, with its actual ordinal and
-stable cancellation ID:
+successful creation immediately sends the agent an activation notice with the
+literal prompt, cancellation ID, and completion/cancel/OK instruction. It
+explains that this is a precaution for work already explained or in progress,
+not a new task or a request to restart completed work. The notice triggers a
+turn when idle and, when busy, waits outside Pi's follow-up queue until the
+session settles; it does not consume any of the 24 reminders. Incomplete
+creation only reports its existing UI warning, not a successful activation
+notice. It uses the existing configured `bq`/OMQueue backend, not local timers.
+Each scheduler wake carries the literal prompt and this suffix, with its actual
+ordinal and stable cancellation ID:
 
 ```text
 [Reminder 1/24] If you think the task is complete, cancel this schedule using scheduler_cancel({ id: "ACTUAL_ID" }). If cancellation is unavailable or fails, reply only OK.
