@@ -6,6 +6,7 @@
     "test": "vitest run --exclude 'my-pi-setup/**'",
     "test:browser-fetch": "vitest run extensions/browser-fetch",
     "test:codex-search": "vitest run extensions/codex-search",
+    "pretypecheck": "node -e \"require('node:fs').existsSync('extensions/browser-fetch/node_modules/playwright-core') || (console.error('typecheck: Browser Fetch keeps its dependencies local; run npm ci --prefix extensions/browser-fetch first (README: Install the locked checkout)'), process.exit(1))\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
