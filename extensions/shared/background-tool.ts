@@ -8,6 +8,7 @@ import {
 import { Box, Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import { publishAsyncActivity } from "./async-activity.ts";
+import { createHeldDelivery } from "./held-delivery.ts";
 import { isManagedChild } from "./managed-child.ts";
 
 export interface BackgroundOperationView {
@@ -84,6 +85,9 @@ export function createBackgroundToolManager(
     return box;
   });
 
+  // Results stay out of Pi's follow-up queue, whose interrupt and dequeue
+  // paths drop extension messages (#70).
+  const deliver = createHeldDelivery(pi);
   let nextId = 1;
   let closed = false;
   let ui: ExtensionContext["ui"] | undefined;
@@ -158,32 +162,30 @@ export function createBackgroundToolManager(
               if (!active.delete(id) || closed) return;
               refreshUi();
               const text = resultText(result);
-              pi.sendMessage({
+              deliver({
                 customType,
                 content: [
                   `[BACKGROUND #${id} ${tool.name}] completed`,
                   "This result was delivered to its owning live Pi session.",
                   text,
                 ].filter(Boolean).join("\n\n"),
-                display: true,
                 details: {
                   id,
                   toolName: tool.name,
                   outcome: "completed",
                   resultDetails: result.details,
                 } satisfies BackgroundCompletionDetails,
-              }, { deliverAs: "followUp", triggerTurn: true });
+              });
             },
             (error) => {
               if (!active.delete(id) || closed) return;
               refreshUi();
               const message = errorMessage(error);
-              pi.sendMessage({
+              deliver({
                 customType,
                 content: `[BACKGROUND #${id} ${tool.name}] failed\n\nThis result was delivered to its owning live Pi session.\n\nError: ${message}`,
-                display: true,
                 details: { id, toolName: tool.name, outcome: "failed", error: message } satisfies BackgroundCompletionDetails,
-              }, { deliverAs: "followUp", triggerTurn: true });
+              });
             },
           );
           return {

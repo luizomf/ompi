@@ -18,16 +18,17 @@ const fixture = `
 import { appendFileSync } from "node:fs";
 import { Type } from "typebox";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { createPongDelivery } from ${JSON.stringify(resolve("extensions/subagents/pong-delivery.ts"))};
+import { createHeldDelivery } from ${JSON.stringify(resolve("extensions/shared/held-delivery.ts"))};
 const log = (line) => appendFileSync(process.env.OMPI_PONG_LOG, line + "\\n");
 export default function (pi) {
   let ctx;
   let compacting = false;
   pi.on("session_start", (_event, current) => { ctx = current; });
-  const deliver = createPongDelivery({ ...pi, sendMessage(message, options) {
+  const held = createHeldDelivery({ ...pi, sendMessage(message, options) {
     log("send " + message.details.id + " idle=" + ctx.isIdle() + " turn=" + Boolean(options?.triggerTurn));
     pi.sendMessage(message, options);
-  } }, pong => ({ content: "PONG_CONTENT_" + pong.id, details: { id: pong.id } }));
+  } });
+  const deliver = pong => held({ customType: "subagent-pong", content: "PONG_CONTENT_" + pong.id, details: { id: pong.id } });
   pi.on("session_before_compact", () => { compacting = true; });
   pi.on("session_compact", () => { compacting = false; });
   // A child finishes as a tree navigation starts, and another extension then

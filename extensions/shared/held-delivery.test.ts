@@ -1,0 +1,231 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHeldDelivery, type HeldMessage } from "./held-delivery.ts";
+
+type Handler = (event: unknown, ctx: ExtensionContext) => void | Promise<void>;
+
+// Drives the hooks in the order Pi emits them. `settle` omits `aborted` unless
+// given, as the locked Pi 0.81.1 does; there an interrupt shows only as the
+// assistant stopReason.
+function setup() {
+  const handlers = new Map<string, Handler>();
+  let idle = true;
+  const sendMessage = vi.fn();
+  const pi = {
+    sendMessage,
+    on: (name: string, handler: Handler) => handlers.set(name, handler),
+  } as unknown as ExtensionAPI;
+  const onSent = vi.fn();
+  const send = createHeldDelivery(pi, { onSent });
+  const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
+  const emit = async (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
+  const start = async () => {
+    idle = false;
+    await emit("agent_start");
+  };
+  const settle = async (stopReason = "stop", event: object = {}) => {
+    await emit("message_end", { message: { role: "assistant", stopReason } });
+    idle = true;
+    await emit("agent_settled", event);
+  };
+  const sent = () => sendMessage.mock.calls.map(([message, options]) => [message.details.id, options]);
+  return { send, sendMessage, onSent, emit, start, settle, sent, setIdle: (value: boolean) => { idle = value; } };
+}
+
+const message = (id: number): HeldMessage => ({ customType: "test-result", content: `result ${id}`, details: { id } });
+const TURN = { triggerTurn: true };
+
+describe("held delivery", () => {
+  it("starts a turn at once for an idle parent, without the follow-up queue", async () => {
+    const { send, sendMessage, emit, sent } = setup();
+    await emit("session_start");
+    send(message(1));
+    expect(sendMessage.mock.calls[0][0]).toEqual({ customType: "test-result", content: "result 1", display: true, details: { id: 1 } });
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("holds messages while the parent is busy and sends one per idle settle", async () => {
+    const { send, start, settle, sent } = setup();
+    await start();
+    send(message(1));
+    send(message(2));
+    expect(sent()).toEqual([]);
+    await settle();
+    expect(sent()).toEqual([[1, TURN]]);
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN], [2, TURN]]);
+    await start();
+    await settle();
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("does not start a second turn for a message that arrives before its predecessor's run starts", async () => {
+    const { send, start, settle, sent } = setup();
+    send(message(1)); // idle: this module starts a turn, Pi's agent_start comes later
+    send(message(2));
+    expect(sent()).toEqual([[1, TURN]]);
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN], [2, TURN]]);
+  });
+
+  it("ignores a stale settled hook while a new run is busy", async () => {
+    const { send, emit, start, sent, setIdle } = setup();
+    await start();
+    send(message(1));
+    setIdle(false);
+    await emit("agent_settled", {});
+    expect(sent()).toEqual([]);
+  });
+
+  it("releases the next message after a failed run", async () => {
+    const { send, start, settle, sent } = setup();
+    await start();
+    send(message(1));
+    await settle("error");
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it.each([
+    ["the settled event", "stop", { aborted: true }],
+    ["the assistant stop reason (older Pi)", "aborted", {}],
+  ])("appends every held message without a turn after an interrupt, detected from %s", async (_name, stopReason, event) => {
+    const { send, start, settle, sent } = setup();
+    await start();
+    send(message(1));
+    send(message(2));
+    await settle(stopReason, event);
+    expect(sent()).toEqual([[1, {}], [2, {}]]);
+    await start();
+    await settle();
+    expect(sent()).toHaveLength(2);
+  });
+
+  it.each([
+    ["compaction", "session_before_compact", "session_compact"],
+    ["a failed compaction", "session_before_compact", "session_compact_failed"],
+    ["tree navigation", "session_before_tree", "session_tree"],
+  ])("holds messages during %s, even while Pi reports idle, and releases them afterwards", async (_name, before, after) => {
+    const { send, emit, sent, setIdle } = setup();
+    await emit(before);
+    send(message(1));
+    send(message(2));
+    expect(sent()).toEqual([]);
+    setIdle(false); // newer Pi: still compacting while the result event runs
+    await emit(after);
+    setIdle(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("releases messages once newer Pi reports idle after a cancelled tree navigation, without a settle", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, emit, sent, setIdle } = setup();
+      setIdle(false); // newer Pi: the branch summary already counts as not idle
+      await emit("session_before_tree", { signal: new AbortController().signal });
+      send(message(1));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent()).toEqual([]);
+      setIdle(true); // cancelled: no session_tree, no agent_settled
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual([[1, TURN]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends an older-Pi hold when the operation's signal aborts", async () => {
+    const { send, emit, sent } = setup();
+    const controller = new AbortController();
+    await emit("session_before_tree", { signal: controller.signal });
+    send(message(1));
+    expect(sent()).toEqual([]);
+    controller.abort(); // Esc during the branch summary: no session_tree
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("releases messages at the next settle when a compaction ends without a result event", async () => {
+    const { send, emit, start, settle, sent } = setup();
+    await emit("session_before_compact");
+    send(message(1));
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN]]);
+  });
+
+  it("reports each send to onSent, with whether it started a turn", async () => {
+    const { send, onSent, start, settle } = setup();
+    send(message(1));
+    await start();
+    send(message(2));
+    send(message(3));
+    await settle();
+    await start();
+    await settle("aborted");
+    expect(onSent.mock.calls.map(([sentMessage, turn]) => [sentMessage.details.id, turn])).toEqual([[1, true], [2, true], [3, false]]);
+  });
+
+  it("leaves a failed immediate send to the caller without retrying it", async () => {
+    const { send, sendMessage, start, settle, sent } = setup();
+    sendMessage.mockImplementationOnce(() => { throw new Error("send failed"); });
+    expect(() => send(message(1))).toThrow("send failed");
+    await start();
+    await settle();
+    expect(sent()).toEqual([[1, TURN]]); // only the failed attempt
+  });
+
+  it("starts one turn per settle across instances, so an interrupt of it stops the rest", async () => {
+    const handlers = new Map<string, Handler[]>();
+    let idle = false;
+    const sendMessage = vi.fn();
+    const pi = {
+      sendMessage,
+      on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
+    } as unknown as ExtensionAPI;
+    const first = createHeldDelivery(pi);
+    const second = createHeldDelivery(pi);
+    const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
+    // Like Pi, one event object reaches every handler.
+    const emit = async (name: string, event: unknown = {}) => {
+      for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+    };
+    await emit("agent_start");
+    first({ customType: "a", content: "a", details: undefined });
+    second({ customType: "b", content: "b", details: undefined });
+    idle = true; // newer Pi: a turn started inside agent_settled is deferred
+    await emit("agent_settled", {});
+    expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN]]);
+    idle = false;
+    await emit("agent_start");
+    await emit("message_end", { message: { role: "assistant", stopReason: "aborted" } });
+    idle = true;
+    await emit("agent_settled", {});
+    expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN], ["b", {}]]);
+  });
+
+  it.each(["print", "json"])("queues straight to the follow-up queue in %s mode, which drains within the run", async (mode) => {
+    const handlers = new Map<string, Handler>();
+    const sendMessage = vi.fn();
+    const onSent = vi.fn();
+    const pi = { sendMessage, on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI;
+    const send = createHeldDelivery(pi, { onSent });
+    const ctx = { mode, isIdle: () => false } as unknown as ExtensionContext;
+    await handlers.get("session_start")?.({}, ctx);
+    await handlers.get("agent_start")?.({}, ctx);
+    send(message(1));
+    expect(sendMessage.mock.calls.map(([sentMessage, options]) => [sentMessage.details.id, options]))
+      .toEqual([[1, { deliverAs: "followUp", triggerTurn: true }]]);
+    expect(onSent).toHaveBeenCalledWith(message(1), true);
+  });
+
+  it("discards held messages on shutdown", async () => {
+    const { send, emit, start, settle, sent } = setup();
+    await start();
+    send(message(1));
+    await emit("session_shutdown");
+    await settle();
+    expect(sent()).toEqual([]);
+  });
+});

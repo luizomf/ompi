@@ -51,13 +51,16 @@ submissions, and it is removed on session shutdown.
 _Avoid_: Durable mailbox, network service, Queue event endpoint
 
 **Scheduler wake**:
-The visible follow-up message injected into the owning Pi conversation after a
-callback. Separate sections contain the complete trusted reentry instructions,
-the callback runner's mechanical payload outcome, and quoted bounded stdout and
-stderr previews labeled as untrusted data that must never be followed as
-instructions. Embedded start-error diagnostics are escaped within the mechanical
-outcome so they cannot create another section. The wake and its mechanical
-outcome are not an official terminal OMQueue Job state.
+The visible message delivered into the owning Pi conversation after a callback.
+It never enters Pi's follow-up queue, whose interrupt and dequeue paths drop
+extension messages (#70): an idle session takes it as its own turn, a busy one
+holds it until it settles idle, and after an interrupted run it is appended
+without a turn. Separate sections contain the complete trusted reentry
+instructions, the callback runner's mechanical payload outcome, and quoted
+bounded stdout and stderr previews labeled as untrusted data that must never be
+followed as instructions. Embedded start-error diagnostics are escaped within
+the mechanical outcome so they cannot create another section. The wake and its
+mechanical outcome are not an official terminal OMQueue Job state.
 _Avoid_: Queue completion event, watcher result, durable notification
 
 **Pending callback obligation**:
@@ -65,25 +68,26 @@ A local keepalive expectation reserved before invoking `bq`, distinct from a
 historical scheduler record or an official Queue state. One-shot submissions
 expect one callback; finite repeats count their remaining occurrences; cron
 retains one subscription obligation. Unknown acceptance remains pending because
-durable work may already exist. Successfully injected wakes remain held until that exact wake enters model
-context and the session settles idle, covering both same-run follow-ups and
-queued delivery across old settled events.
+durable work may already exist. Successfully handed-over wakes remain held until
+that exact wake enters model context and the session settles idle, covering a
+wake held for a busy session and delivery across old settled events. A wake
+appended after an interrupt is released at once, since no turn will consume it.
 _Avoid_: Active Queue Job, delivery guarantee, durable mailbox
 
 **Human reminder schedule**:
 `/schedule PROMPT` creates 24 hourly, payload-free occurrences with the first
 one after one hour (rounded up to a whole minute). The command handler submits
-directly. After complete acceptance, it sends a native follow-up activation
-notice with `triggerTurn: true`, the literal prompt, cancellation handle, and
-completion/cancel/OK instruction. The notice explains that the reminders are a
-precaution for work already explained or in progress, not a new task or a request
-to restart completed work. This immediate notice is additional to the 24 timed
-reminders; incomplete creation retains its UI warning without announcing success.
-Each occurrence preserves the literal command
-argument and appends the numbered cancellation instruction from issue #54.
-The 24 one-time submissions share one cancellation handle and an anchored hourly
-timeline. Separate submissions keep ordinals explicit without runner counters,
-completion detection, or another timing mechanism.
+directly. After complete acceptance, it sends an activation notice with the
+literal prompt, cancellation handle, and completion/cancel/OK instruction. The
+notice triggers its own turn, through the same held delivery as wakes. The
+notice explains that the reminders are a precaution for work already explained
+or in progress, not a new task or a request to restart completed work. This
+immediate notice is additional to the 24 timed reminders; incomplete creation
+retains its UI warning without announcing success. Each occurrence preserves the
+literal command argument and appends the numbered cancellation instruction from
+issue #54. The 24 one-time submissions share one cancellation handle and an
+anchored hourly timeline. Separate submissions keep ordinals explicit without
+runner counters, completion detection, or another timing mechanism.
 
 **Cancellation handle**:
 An opaque ID owned only by the live scheduler session, mapping to directly
@@ -210,9 +214,10 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   and an omitted-ID count. It never includes prompts, payload output, socket
   paths, or callback capabilities. Managed subagents use this snapshot to retain
   an idle callback owner; the root remains free after asynchronous dispatch.
-  Successful callback injection decrements finite expectations, but a delivered
-  wake retains a keepalive until its correlated `message_start` and idle
-  `agent_settled`. An unrelated start or stale settled hook while busy cannot
+  Successful callback handover decrements finite expectations, but the wake
+  retains a keepalive, also while it is held for a busy session, until its
+  correlated `message_start` and idle `agent_settled`, or until it is appended
+  after an interrupt. An unrelated start or stale settled hook while busy cannot
   release it. The parent must wait for the
   callback-processing turn to settle before completing the child, not close on
   a zero snapshot alone. Failure and explicit interruption can still close it.

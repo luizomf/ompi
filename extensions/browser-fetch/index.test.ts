@@ -140,7 +140,7 @@ describe("browser_fetch background delivery", () => {
           },
         },
       },
-      options: { deliverAs: "followUp", triggerTurn: true },
+      options: { triggerTurn: true },
     });
     expect(messages[0].message.content).toMatch(/delivered to its owning live Pi session/i);
     expect(mocks.launch).toHaveBeenCalledWith(expect.objectContaining({
