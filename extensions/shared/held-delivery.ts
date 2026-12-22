@@ -58,8 +58,8 @@ export interface HeldDeliveryOptions {
  * active as soon as it is requested, so a session still idle right after the
  * request means newer Pi deferred the turn until every agent_settled handler
  * returns. That wait is no failure, however long a handler awaits: the clock
- * starts when the deferred run begins preparing (before_agent_start, or a
- * compaction ahead of it).
+ * starts when the deferred run begins preparing (before_agent_start, or an
+ * automatic compaction ahead of it).
  *
  * Print and JSON modes have no interrupt or dequeue, and the locked Pi 0.81.1
  * does not wait for a turn started inside agent_settled before they exit.
@@ -199,7 +199,6 @@ export function createHeldDelivery(
 
   const hold = (event: unknown, current: ExtensionContext) => {
     ctx = current;
-    deferredRunBegan();
     // Newer Pi already reports this operation as not idle.
     if (!current.isIdle()) return;
     maintenance = true;
@@ -208,7 +207,12 @@ export function createHeldDelivery(
       release();
     }, { once: true });
   };
-  pi.on("session_before_compact", hold);
+  pi.on("session_before_compact", (event, current) => {
+    // An automatic compaction runs as a deferred run prepares; a manual one
+    // can come at any time.
+    if (event.reason !== "manual") deferredRunBegan();
+    hold(event, current);
+  });
   pi.on("session_before_tree", hold);
   // Pi emits these before it clears its compaction state and reconnects the
   // agent, so release on the next macrotask.

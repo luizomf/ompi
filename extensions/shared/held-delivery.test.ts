@@ -4,35 +4,51 @@ import { createHeldDelivery, START_TIMEOUT_MS, type HeldMessage } from "./held-d
 
 type Handler = (event: unknown, ctx: ExtensionContext) => void | Promise<void>;
 
+// Pi marks a run active as soon as a turn is requested, except inside
+// agent_settled, where newer Pi defers it until every handler returns and
+// stays idle meanwhile.
+function fakeSend(state: { idle: boolean; settling: boolean }) {
+  return vi.fn((_message: HeldMessage & { display?: boolean; details: any }, options?: { triggerTurn?: boolean }) => {
+    if (options?.triggerTurn && !state.settling) state.idle = false;
+  });
+}
+
 // Drives the hooks in the order Pi emits them. `settle` omits `aborted` unless
 // given, as the locked Pi 0.81.1 does; there an interrupt shows only as the
 // assistant stopReason.
 function setup() {
   const handlers = new Map<string, Handler>();
-  let idle = true;
-  const sendMessage = vi.fn();
+  const state = { idle: true, settling: false };
+  const sendMessage = fakeSend(state);
   const pi = {
     sendMessage,
     on: (name: string, handler: Handler) => handlers.set(name, handler),
   } as unknown as ExtensionAPI;
   const onSent = vi.fn();
   const send = createHeldDelivery(pi, { onSent });
-  const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
-  const emit = async (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
+  const ctx = { isIdle: () => state.idle } as unknown as ExtensionContext;
+  const emit = async (name: string, event: unknown = {}) => {
+    state.settling = name === "agent_settled";
+    try {
+      await handlers.get(name)?.(event, ctx);
+    } finally {
+      state.settling = false;
+    }
+  };
   // Pi starts a requested turn's run with that message.
   const start = async (withRequested = true) => {
-    idle = false;
+    state.idle = false;
     await emit("agent_start");
     const [requested, options] = sendMessage.mock.calls.at(-1) ?? [];
     if (withRequested && options?.triggerTurn) await emit("message_start", { message: { role: "custom", ...requested } });
   };
   const settle = async (stopReason = "stop", event: object = {}) => {
     await emit("message_end", { message: { role: "assistant", stopReason } });
-    idle = true;
+    state.idle = true;
     await emit("agent_settled", event);
   };
   const sent = () => sendMessage.mock.calls.map(([message, options]) => [message.details.id, options]);
-  return { send, sendMessage, onSent, emit, start, settle, sent, setIdle: (value: boolean) => { idle = value; } };
+  return { send, sendMessage, onSent, emit, start, settle, sent, setIdle: (value: boolean) => { state.idle = value; } };
 }
 
 const message = (id: number): HeldMessage => ({ customType: "test-result", content: `result ${id}`, details: { id } });
@@ -182,26 +198,31 @@ describe("held delivery", () => {
   // Several instances on one Pi, as each extension owns one.
   function instances(count: number) {
     const handlers = new Map<string, Handler[]>();
-    let idle = true;
-    const sendMessage = vi.fn();
+    const state = { idle: true, settling: false };
+    const sendMessage = fakeSend(state);
     const pi = {
       sendMessage,
       on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     } as unknown as ExtensionAPI;
     const sends = Array.from({ length: count }, () => createHeldDelivery(pi));
     // Like Pi, every instance sees one session manager and one event object.
-    const ctx = { isIdle: () => idle, sessionManager: {} } as unknown as ExtensionContext;
+    const ctx = { isIdle: () => state.idle, sessionManager: {} } as unknown as ExtensionContext;
     const emit = async (name: string, event: unknown = {}) => {
-      for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+      state.settling = name === "agent_settled";
+      try {
+        for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+      } finally {
+        state.settling = false;
+      }
     };
     const sent = () => sendMessage.mock.calls.map(([message, options]) => [message.customType, options]);
     const start = async () => {
-      idle = false;
+      state.idle = false;
       await emit("agent_start");
       const [requested, options] = sendMessage.mock.calls.at(-1) ?? [];
       if (options?.triggerTurn) await emit("message_start", { message: { role: "custom", ...requested } });
     };
-    return { sends, emit, start, sent, setIdle: (value: boolean) => { idle = value; } };
+    return { sends, emit, start, sent, setIdle: (value: boolean) => { state.idle = value; } };
   }
 
   it("starts one turn per settle across instances, so an interrupt of it stops the rest", async () => {
@@ -242,14 +263,13 @@ describe("held delivery", () => {
       await emit("session_start");
       first({ customType: "a", content: "a", details: undefined });
       second({ customType: "b", content: "b", details: undefined });
-      await emit("before_agent_start");
-      setIdle(false); // still preparing the run: keep waiting
+      // The request started the run, which is still preparing: keep waiting.
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
       expect(sent()).toEqual([["a", TURN]]);
       setIdle(true); // newer Pi: the run failed before it started, no settle
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
       expect(sent()).toEqual([["a", TURN], ["a", TURN]]);
-      await emit("before_agent_start"); // the retry's run fails the same way
+      setIdle(true); // the retry's run fails the same way
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS + 600);
       expect(sent()).toEqual([["a", TURN], ["a", TURN], ["a", {}], ["b", TURN]]);
       await start();
