@@ -80,7 +80,7 @@ describe("ManagedProcessController", () => {
         args: [
           "--input-type=module",
           "--eval",
-          "import { spawn } from 'node:child_process'; const child = spawn(process.execPath, ['--eval', 'process.on(\\\"SIGTERM\\\", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' }); process.stdout.write(String(child.pid) + '\\n'); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
+          "import { spawn } from 'node:child_process'; const child = spawn(process.execPath, ['--eval', 'process.on(\\\"SIGTERM\\\", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' }); process.on('SIGTERM', () => {}); process.stdout.write(String(child.pid) + '\\n'); setInterval(() => {}, 1000);",
         ],
         cwd: process.cwd(),
       });
