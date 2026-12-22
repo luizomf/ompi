@@ -408,6 +408,90 @@ describe("ManagedProcessController", () => {
     }
   });
 
+  // macOS answers a group signal with EPERM while every member is an unreaped
+  // zombie, then ESRCH once Node reaps the leader (#78). The mock stands in for
+  // that answer: it delivers the real SIGTERM, then refuses with EPERM.
+  it("treats EPERM from a group of only zombies as gone once the leader is reaped", async () => {
+    const controller = new ManagedProcessController({ stopGraceMs: 2_000 });
+    const view = await controller.start({
+      executable: process.execPath,
+      args: ["--input-type=module", "--eval", "setInterval(() => {}, 1000);"],
+      cwd: process.cwd(),
+    });
+    const originalKill = process.kill.bind(process);
+    const denied = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    let refused = 0;
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid === -(view.pgid ?? 0) && signal === "SIGTERM" && refused++ === 0) {
+        originalKill(pid, "SIGTERM");
+        throw denied;
+      }
+      return originalKill(pid, signal as NodeJS.Signals);
+    }) as typeof process.kill);
+
+    try {
+      await expect(controller.stop(view.id)).resolves.toMatchObject({
+        state: "signaled",
+        exitSignal: "SIGTERM",
+        cleanup: {
+          status: "completed",
+          sigterm: "group_gone",
+          sigkill: "not_attempted",
+          group: "gone",
+          leader: "signaled",
+          errors: [],
+        },
+      });
+      expect(controller.list().find((item) => item.id === view.id)?.error).toBeUndefined();
+    } finally {
+      killSpy.mockRestore();
+      await controller.shutdown();
+    }
+  });
+
+  it("keeps a group EPERM as a failure when the group outlives the reaped leader", async () => {
+    const controller = new ManagedProcessController({ stopGraceMs: 20 });
+    const view = await controller.start({
+      executable: process.execPath,
+      args: ["--input-type=module", "--eval", "setInterval(() => {}, 1000);"],
+      cwd: process.cwd(),
+    });
+    const originalKill = process.kill.bind(process);
+    const denied = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    let delivered = false;
+    // A member this process may not signal stays in the group after the leader exits.
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid === -(view.pgid ?? 0)) {
+        if (!delivered) {
+          delivered = true;
+          originalKill(pid, "SIGTERM");
+        }
+        throw denied;
+      }
+      return originalKill(pid, signal as NodeJS.Signals);
+    }) as typeof process.kill);
+
+    try {
+      await expect(controller.stop(view.id)).resolves.toMatchObject({
+        state: "cleanup_failed",
+        cleanup: {
+          status: "failed",
+          sigterm: "failed",
+          sigkill: "failed",
+          group: "unknown",
+          leader: "signaled",
+          errors: expect.arrayContaining([
+            expect.stringContaining("SIGTERM failed (EPERM)"),
+            expect.stringContaining("SIGKILL failed (EPERM)"),
+          ]),
+        },
+      });
+    } finally {
+      killSpy.mockRestore();
+      await controller.shutdown();
+    }
+  });
+
   it("reports a surviving group and missing leader outcome after bounded escalation", async () => {
     const controller = new ManagedProcessController({ stopGraceMs: 20 });
     const view = await controller.start({
