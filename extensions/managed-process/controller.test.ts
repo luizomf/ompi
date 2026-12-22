@@ -449,6 +449,27 @@ describe("ManagedProcessController", () => {
     }
   });
 
+  it("completes a stop that lands between the leader's exit and its reap", async () => {
+    const controller = new ManagedProcessController();
+    try {
+      const view = await controller.start({
+        executable: process.execPath,
+        args: ["--input-type=module", "--eval", "setTimeout(() => process.exit(0), 100);"],
+        cwd: process.cwd(),
+      });
+      // Block the event loop so Node cannot reap the exited leader: on macOS
+      // the group signal then meets only a zombie and fails with EPERM.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+      await expect(controller.stop(view.id)).resolves.toMatchObject({
+        state: "exited",
+        exitCode: 0,
+        cleanup: { status: "completed", group: "gone", leader: "exited", errors: [] },
+      });
+    } finally {
+      await controller.shutdown();
+    }
+  });
+
   it("keeps a group EPERM as a failure when the group outlives the reaped leader", async () => {
     const controller = new ManagedProcessController({ stopGraceMs: 20 });
     const view = await controller.start({
