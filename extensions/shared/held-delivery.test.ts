@@ -264,13 +264,16 @@ describe("held delivery", () => {
       const { send, start, settle, sent } = setup();
       send(message(1));
       await start(false); // a user prompt won the race; message 1 never entered
+      send(message(2));
       await settle();
-      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
       expect(sent()).toEqual([[1, TURN], [1, TURN]]);
       await start();
       await settle();
+      expect(sent()).toEqual([[1, TURN], [1, TURN], [2, TURN]]);
+      await start();
+      await settle();
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
-      expect(sent()).toHaveLength(2);
+      expect(sent()).toHaveLength(3);
     } finally {
       vi.useRealTimers();
     }

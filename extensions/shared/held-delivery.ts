@@ -97,6 +97,26 @@ export function createHeldDelivery(
   // conversation, and the messages whose turn already failed to start once.
   let starting: { token: object; message: HeldMessage } | undefined;
   const retried = new WeakSet<HeldMessage>();
+  // The requested turn did not start: try it once more; a second failure
+  // appends its message without a turn.
+  const startFailed = () => {
+    if (!starting) return;
+    const { token, message } = starting;
+    starting = undefined;
+    if (shared().starting === token) shared().starting = undefined;
+    busy = false;
+    if (!retried.has(message)) {
+      retried.add(message);
+      held.unshift(message);
+      return;
+    }
+    try {
+      send(message, false);
+    } catch {
+      // The session is gone; nothing can take the message.
+    }
+  };
+
   let startWatch: ReturnType<typeof setTimeout> | undefined;
   const watchStart = () => {
     if (startWatch) clearTimeout(startWatch);
@@ -108,21 +128,7 @@ export function createHeldDelivery(
         watchStart();
         return;
       }
-      const { token, message } = starting;
-      starting = undefined;
-      if (shared().starting === token) shared().starting = undefined;
-      busy = false;
-      // Try its turn once more; a second failure appends it without one.
-      if (retried.has(message)) {
-        try {
-          send(message, false);
-        } catch {
-          // The session is gone; nothing can take the message.
-        }
-      } else {
-        retried.add(message);
-        held.unshift(message);
-      }
+      startFailed();
       release();
     }, START_TIMEOUT_MS);
     startWatch.unref?.();
@@ -233,6 +239,9 @@ export function createHeldDelivery(
       for (const message of unstarted ? [unstarted, ...held.splice(0)] : held.splice(0)) send(message, false);
       return;
     }
+    // A run started and settled without the requested message (the gate
+    // only clears on agent_start), so that turn did not start either.
+    if (starting && shared().starting !== starting.token) startFailed();
     // Another instance already asked for this settle's turn.
     if (held.length === 0 || shared().starting) return;
     startNext();
