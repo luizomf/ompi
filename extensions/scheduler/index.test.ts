@@ -114,11 +114,13 @@ describe("scheduler extension", () => {
       expect(JSON.stringify(statuses)).not.toMatch(/private reentry|capability|wake.sock/);
       await runQueuedInvocation(invocation);
       expect(statuses.at(-1)?.count).toBe(2); // One unresolved, one queued wake.
+      await events.get("agent_start")!({}, ctx);
       await events.get("message_start")!({ message: { role: "custom", ...sendMessage.mock.calls.at(-1)![0] as object } }, ctx);
       await events.get("agent_settled")!({}, ctx);
       expect(statuses.at(-1)?.count).toBe(1); // Consuming a wake must not clear raw obligations.
       await runQueuedInvocation(invocation);
       expect(statuses.at(-1)?.count).toBe(1); // Last wake has not started processing yet.
+      await events.get("agent_start")!({}, ctx);
       await events.get("message_start")!({ message: { role: "custom", ...sendMessage.mock.calls.at(-1)![0] as object } }, ctx);
       await events.get("agent_settled")!({}, ctx);
       expect(duringDelivery).toEqual([2, 1]);
