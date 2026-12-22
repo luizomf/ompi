@@ -71,8 +71,8 @@ retains one subscription obligation. Unknown acceptance remains pending because
 durable work may already exist. Successfully handed-over wakes remain held until
 that exact wake enters model context and the session settles idle, covering a
 wake held for a busy session and delivery across old settled events. A wake
-appended after an interrupt, or after Pi failed to start its turn, is released
-at once, since no turn will consume it.
+appended after an interrupt, or after Pi failed twice to start its turn, is
+released at once, since no turn will consume it.
 _Avoid_: Active Queue Job, delivery guarantee, durable mailbox
 
 **Human reminder schedule**:
@@ -218,8 +218,9 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   Successful callback handover decrements finite expectations, but the wake
   retains a keepalive, also while it is held for a busy session, until its
   correlated `message_start` and idle `agent_settled`, or until it is appended
-  without a turn: after an interrupt, or when Pi stays idle for five seconds
-  without starting the turn it requested. An unrelated start or stale settled hook while busy cannot
+  without a turn: after an interrupt, or when Pi fails twice to start its turn
+  (a requested turn whose wake has not entered after five idle seconds is
+  requested once more, so a managed child still gets a settle to close on). An unrelated start or stale settled hook while busy cannot
   release it. The parent must wait for the
   callback-processing turn to settle before completing the child, not close on
   a zero snapshot alone. Failure and explicit interruption can still close it.
