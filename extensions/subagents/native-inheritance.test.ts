@@ -11,7 +11,7 @@ const temporaryRoots: string[] = [];
 
 const PROVIDER_EXTENSION = String.raw`
 import { appendFileSync } from "node:fs";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
 function usage() {
@@ -29,9 +29,9 @@ function streamFixture(model, context) {
   appendFileSync(process.env.OMPI_FIXTURE_CAPTURE, JSON.stringify({
     cwd: process.cwd(),
     environment: process.env.OMPI_INHERITED_ENV,
-    systemPrompt: context.systemPrompt,
-    messages: context.messages,
-    tools: context.tools?.map((tool) => tool.name),
+    systemPrompt: getCurrentSystemPrompt(context.messages),
+    messages: context.messages.filter((message) => message.role !== "system"),
+    tools: getCurrentTools(context.messages).map((tool) => tool.name),
   }) + "\n");
   const stream = createAssistantMessageEventStream();
   const partial = {

@@ -162,8 +162,7 @@ it(`never queues a scheduler wake or background result while Pi ${PI_VERSION} is
     return { replies, delivered };
   };
   // Pi's TUI Esc/dequeue drop queued extension follow-ups through clearQueue.
-  // RPC exposes it on newer Pi only; elsewhere this request just fails.
-  const clearQueue = () => parent.request({ type: "clear_queue" }).catch(() => undefined);
+  const clearQueue = () => parent.request({ type: "clear_queue" });
   try {
     await parent.prompt("GO A");
     await vi.waitFor(async () => expect(await lines()).toEqual(expect.arrayContaining(["wake received", "background finished", "model busy"])), { timeout: 10_000 });
@@ -213,9 +212,8 @@ it(`never queues a scheduler wake or background result while Pi ${PI_VERSION} is
   }
 }, 40_000);
 
-// Print and JSON modes on Pi 0.81.1 exit without waiting for a turn started
-// inside agent_settled, so a wake held until then was lost; there it must take
-// the follow-up queue, which drains within the run.
+// Print and JSON modes exit once the prompt's run is done, so a wake must be
+// processed within it: there it takes the follow-up queue.
 it.each([
   ["print", ["-p", "GO P"]],
   ["json", ["--mode", "json", "GO P"]],

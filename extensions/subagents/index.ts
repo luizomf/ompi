@@ -4,7 +4,6 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import {
@@ -54,6 +53,12 @@ const METADATA_TOOL_LIMIT = 16;
 const INVENTORY_RECORD_LIMIT = 20;
 const INVENTORY_TEXT_LIMIT = 16_000;
 const OWNERSHIP_RUNTIME_LIMIT = 36;
+
+// Google's API rejects anyOf/const unions, so string enums are plain
+// `{ type: "string", enum }`. pi-ai's own StringEnum infers as unknown through
+// TypeBox outside Pi's extension loader.
+const StringEnum = <const T extends readonly string[]>(values: T, options: { description: string }) =>
+  Type.Unsafe<T[number]>({ type: "string", enum: values, ...options });
 
 const ReasoningSchema = StringEnum(THINKING_LEVELS, {
   description: "Reasoning override for this dispatch; omit to inherit the parent's current level",
@@ -672,7 +677,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       try {
         const object = parseObject<StartParams>(args);
-        const params = object ?? { prompt: args.trim() };
+        const params: StartParams = object ?? { prompt: args.trim() };
         if (!params.prompt) throw new Error("Usage: /sub <prompt> or /sub {\"prompt\": \"...\"}");
         if (effectiveDelivery(ctx.mode, lineage.depth, params.delivery) === "direct") {
           const result = await controller.run(startInput(params, ctx));

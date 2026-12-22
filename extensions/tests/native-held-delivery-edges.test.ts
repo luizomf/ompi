@@ -12,7 +12,6 @@ import { RpcSubprocess } from "../subagents/rpc-child.ts";
 // dist/cli.js to check a different runtime by hand.
 const PI_CLI = process.env.OMPI_NATIVE_PI_CLI ?? resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 const PI_VERSION = JSON.parse(readFileSync(join(dirname(PI_CLI), "..", "package.json"), "utf8")).version;
-const NEWER_PI = Number(PI_VERSION.split(".")[0]) >= 1;
 
 // The scheduler plus a second held-delivery instance ("RESULT_*" messages).
 // Only the model, Queue acceptance and the faults are synthetic.
@@ -47,7 +46,7 @@ export default function (pi) {
   const deliver = createHeldDelivery(logged);
   const result = (marker) => deliver({ customType: "fixture-result", content: marker, details: undefined });
 
-  // Edge 2: Pi 1.8.0 emits no agent_settled when a run fails before it
+  // Edge 2: Pi emits no agent_settled when a run fails before it
   // starts. A handler that breaks the tool loadout makes _prepareRun throw.
   let breakStart = false;
   pi.on("before_agent_start", (event) => {
@@ -199,10 +198,10 @@ it(`recovers when a delivery turn fails before it starts on Pi ${PI_VERSION}`, a
   const { pi, state, lines, transcript } = await launch();
   await pi.prompt("GO F");
   await vi.waitFor(async () => expect((await lines()).filter(line => line === "wake received")).toHaveLength(2), { timeout: 10_000 });
-  // Newer Pi fails to start the first wake's run once. Its turn is requested
+  // Pi fails to start the first wake's run once. Its turn is requested
   // again, both wakes get one, and neither keepalive is stranded.
   const broken = (await lines()).find(line => line.startsWith("start broken"))?.split(" ")[2];
-  if (NEWER_PI) expect(broken).toMatch(/^WAKE_[FG]$/);
+  expect(broken).toMatch(/^WAKE_[FG]$/);
   await vi.waitFor(async () => expect((await transcript()).replies).toEqual(expect.arrayContaining(["SAW_WAKE_F", "SAW_WAKE_G"])), { timeout: 15_000 });
   await vi.waitFor(() => expect(state.pending).toBe(0), { timeout: 5_000 });
   const { delivered } = await transcript();
@@ -228,7 +227,7 @@ it(`waits out a settle handler slower than the start timeout without a second tu
   const { pi, lines, transcript, gate } = await launch();
   await pi.prompt("GO D");
   await vi.waitFor(async () => expect(await lines()).toContain("gate waiting"), { timeout: 10_000 });
-  // Newer Pi defers the wake's turn until this handler returns and reports
+  // Pi defers the wake's turn until this handler returns and reports
   // idle meanwhile; that wait is no failed start (#80).
   await sleep(START_TIMEOUT_MS + 1_500);
   await writeFile(gate, "");
@@ -245,16 +244,6 @@ it(`releases a message held across a cancelled manual compaction on Pi ${PI_VERS
   await vi.waitFor(async () => expect((await transcript()).replies).toContain("OK_K"), { timeout: 10_000 });
   await pi.request({ type: "compact" }).catch(() => undefined);
   expect(await lines()).toContain("compaction cancelled");
-  if (NEWER_PI) {
-    // Newer Pi reports compaction as not idle, so the message goes once it ends.
-    await vi.waitFor(async () => expect((await transcript()).replies).toContain("SAW_RESULT_K"), { timeout: 5_000 });
-    return;
-  }
-  // Pi 0.81.1 reports idle while compacting and emits no event when an
-  // extension cancels or the compaction fails, so the hold lasts until the
-  // next settle (#77).
-  await sleep(2_000);
-  expect((await transcript()).delivered).not.toContain("RESULT_K");
-  await pi.prompt("GO L");
-  await vi.waitFor(async () => expect((await transcript()).replies).toContain("SAW_RESULT_K"), { timeout: 10_000 });
+  // Pi reports compaction as not idle, so the message goes once it ends (#80).
+  await vi.waitFor(async () => expect((await transcript()).replies).toContain("SAW_RESULT_K"), { timeout: 5_000 });
 }, 40_000);

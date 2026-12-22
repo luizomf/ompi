@@ -14,6 +14,7 @@ import {
   formatSchedulerWake,
   registerSchedulerExtension,
 } from "./index.ts";
+import { RENDER_HINTS } from "../tests/render-hints.ts";
 import { SchedulerSession, type BqInvocation } from "./scheduler.ts";
 import { parseSchedulerPending, SCHEDULER_STATUS_KEY, type SchedulerPending } from "../shared/scheduler-lifecycle.ts";
 
@@ -230,9 +231,8 @@ describe("scheduler extension", () => {
       // Pi's Esc and dequeue would drop a queued follow-up and strand its hold (#70).
       expect(sent).toEqual([]);
       expect(latest?.count).toBe(1);
-      await events.get("message_end")!({ message: { role: "assistant", stopReason: interrupted ? "aborted" : "stop" } }, ctx);
       idle = true;
-      await events.get("agent_settled")!({}, ctx);
+      await events.get("agent_settled")!({ aborted: interrupted }, ctx);
       expect(sent).toEqual([{
         message: expect.objectContaining({ customType: "scheduler-wake", display: true }),
         options: interrupted ? {} : { triggerTurn: true },
@@ -243,7 +243,6 @@ describe("scheduler extension", () => {
         idle = false;
         await events.get("agent_start")!({}, ctx);
         await events.get("message_start")!({ message: { role: "custom", ...sent[0].message } }, ctx);
-        await events.get("message_end")!({ message: { role: "assistant", stopReason: "stop" } }, ctx);
         idle = true;
         await events.get("agent_settled")!({}, ctx);
       }
@@ -682,8 +681,8 @@ describe("scheduler extension", () => {
       },
       timestamp: 1,
     };
-    const collapsedWake = wakeRenderer(wake, { expanded: false }, theme as never)?.render(120).join("\n");
-    const expandedWake = wakeRenderer(wake, { expanded: true }, theme as never)?.render(120).join("\n");
+    const collapsedWake = wakeRenderer(wake, { expanded: false, ...RENDER_HINTS }, theme as never)?.render(120).join("\n");
+    const expandedWake = wakeRenderer(wake, { expanded: true, ...RENDER_HINTS }, theme as never)?.render(120).join("\n");
 
     expect(collapsedWake).toContain("[SCHEDULER WAKE] payload exited with code 0");
     expect(collapsedWake).toContain("to expand");

@@ -14,7 +14,7 @@ browsers, authenticate accounts, configure OMQueue, or load `.env` files.
 | Dependency | Required source or compatibility evidence |
 | --- | --- |
 | [Node.js](https://nodejs.org/) and npm | Node must be `>=22.19.0`, the engine required by the locked Pi packages. npm has no separate repository range; use the npm supplied with that Node installation and the committed lockfiles through `npm ci`. |
-| [Pi Coding Agent](https://github.com/earendil-works/pi-mono) | Root [`package.json`](package.json) and [`package-lock.json`](package-lock.json) are authoritative: `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` are pinned to `0.81.1`, and the lock resolves `@earendil-works/pi-ai` to `0.81.1`. The recipes invoke `pi` from `PATH`. |
+| [Pi Coding Agent](https://github.com/earendil-works/pi-mono) | Root [`package.json`](package.json) and [`package-lock.json`](package-lock.json) are authoritative: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai` and `@earendil-works/pi-tui` are pinned to `1.8.0`, and `typebox` to the version that Pi bundles. The extensions are tested against that release; older ones are not supported. The recipes invoke `pi` from `PATH`. |
 | [just](https://github.com/casey/just) | No semver range is declared. The installed CLI version and successful parsing/dry-runs of this checkout's [`justfile`](justfile) are the compatibility evidence. |
 | [Git](https://git-scm.com/) and [GitHub CLI](https://cli.github.com/) | No semver ranges are declared. Use each installed CLI's version output; `gh auth status` separately verifies authentication needed by GitHub-backed workflows. |
 | [Chromium-based browser](https://www.chromium.org/getting-involved/download-chromium/) | Browser Fetch requires an external Chromium, Chrome, or Edge executable; it does not download one. Its local manifest declares `playwright-core ^1.55.0`, its lock currently resolves `1.61.1`, and the stricter Pi Node baseline above controls the checkout. The repository declares no universal browser release range, so verify the actual executable and run the smoke check below. |
@@ -36,7 +36,7 @@ npm ci --prefix extensions/browser-fetch
 export PATH="$(pwd)/node_modules/.bin:${PATH}"
 ```
 
-The `PATH` line makes the root lock's Pi `0.81.1` executable available to
+The `PATH` line makes the root lock's Pi `1.8.0` executable available to
 `just` for the current shell. Use an equivalent persistent installation only if
 it preserves that tested version. Browser Fetch keeps its dependency local, so
 both `npm ci` commands are required.
@@ -93,7 +93,7 @@ public report.
 command -v node npm pi just git gh
 node --version                 # must be >=22.19.0
 npm --version
-pi --version                   # 0.81.1 with the checkout PATH above
+pi --version                   # 1.8.0 with the checkout PATH above
 just --version
 git --version
 gh --version

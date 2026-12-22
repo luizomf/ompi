@@ -45,7 +45,7 @@ export default function (pi) {
     }
     return { code: 0, stdout: "accepted", stderr: "", stdoutTruncated: false, stderrTruncated: false };
   } });
-  // Newer Pi emits no agent_settled when a run fails before it starts (#77).
+  // Pi emits no agent_settled when a run fails before it starts (#77).
   // Breaking the tool loadout once makes the first wake's run fail there.
   let breakStart = false;
   let broken = false;

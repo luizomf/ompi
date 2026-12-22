@@ -1,5 +1,6 @@
 import { initTheme, type ExtensionAPI, type MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
+import { RENDER_HINTS } from "../tests/render-hints.ts";
 import type { OwnershipRuntime, SubagentView, TerminalResult } from "./controller.ts";
 import subagentsExtension, {
   buildActiveUi,
@@ -273,7 +274,7 @@ describe("subagent presentation", () => {
           details: message.details,
           timestamp: 1,
         },
-        { expanded },
+        { expanded, ...RENDER_HINTS },
         theme as never,
       );
       if (!component) throw new Error("subagent-pong renderer returned no component");

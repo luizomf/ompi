@@ -469,7 +469,7 @@ export class SubagentController {
     try {
       await record.child.request({ type: "abort" });
       // abort acknowledges idle. Do not rely on presentation state or another
-      // settled event: handled prompts on older Pi can leave an idle runtime.
+      // settled event: handled prompts can leave an idle runtime.
       await this.finalize(record, "interrupted");
       return this.view(record);
     } catch (error) {
@@ -646,8 +646,8 @@ export class SubagentController {
   }
 
   private settle(record: RecordState): void {
-    // Older Pi versions can forward a previous settled event after a new
-    // callback run has started while async settled hooks were draining.
+    // A previous settled event can arrive after a new callback run has
+    // started. It must not close that run.
     if (record.modelRunActive) return;
     const outcome = record.interruptRequested ? "interrupted" : record.terminalError ? "failed" : "completed";
     if (outcome === "completed" && (record.scheduler?.count ?? 0) > 0) {
