@@ -14,25 +14,31 @@ const PI_CLI = process.env.OMPI_NATIVE_PI_CLI ?? resolve("node_modules/@earendil
 // picks the mode: "finish" exits after replying, "block" stays until killed.
 const helper = `#!${process.execPath}
 const { spawn } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
+const { existsSync, writeFileSync } = require("node:fs");
 let query = "";
 process.stdin.on("data", chunk => { query += chunk; });
 process.stdin.on("end", () => {
   const [tag, mode] = query.trim().split(" ");
   process.on("SIGTERM", () => {});
-  const idle = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);";
-  const same = spawn(process.execPath, ["-e", idle], { stdio: "ignore" });
-  const detached = spawn(process.execPath, ["-e", idle], { stdio: "ignore", detached: true });
+  // Each grandchild reports once its SIGTERM handler is installed.
+  const idle = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], ''); setInterval(() => {}, 1000);";
+  const ready = (name) => process.env.OMPI_HELPER_DIR + "/" + tag + "." + name + ".ready";
+  const same = spawn(process.execPath, ["-e", idle, ready("same")], { stdio: "ignore" });
+  const detached = spawn(process.execPath, ["-e", idle, ready("detached")], { stdio: "ignore", detached: true });
   same.unref();
   detached.unref();
-  writeFileSync(process.env.OMPI_HELPER_DIR + "/" + tag + ".json",
-    JSON.stringify({ helper: process.pid, same: same.pid, detached: detached.pid }));
-  if (mode === "finish") {
-    process.stdout.write("HELPER_DONE_" + tag);
-    setTimeout(() => process.exit(0), 100);
-  } else {
-    setInterval(() => {}, 1000);
-  }
+  const waiting = setInterval(() => {
+    if (!existsSync(ready("same")) || !existsSync(ready("detached"))) return;
+    clearInterval(waiting);
+    writeFileSync(process.env.OMPI_HELPER_DIR + "/" + tag + ".json",
+      JSON.stringify({ helper: process.pid, same: same.pid, detached: detached.pid }));
+    if (mode === "finish") {
+      process.stdout.write("HELPER_DONE_" + tag);
+      setTimeout(() => process.exit(0), 100);
+    } else {
+      setInterval(() => {}, 1000);
+    }
+  }, 10);
 });
 `;
 
@@ -129,8 +135,8 @@ it("leaves no helper process group behind a managed child that finishes, is inte
   }, { timeout: 15_000 });
   const expectCleaned = async (tag: string) => {
     const { helper, same, detached } = recorded[tag];
-    await vi.waitFor(() => expect({ helper: alive(helper), same: alive(same) }).toEqual({ helper: false, same: false }), { timeout: 5_000 });
-    expect(alive(detached)).toBe(true);
+    await vi.waitFor(() => expect({ helper: alive(helper), same: alive(same) }, tag).toEqual({ helper: false, same: false }), { timeout: 5_000 });
+    expect(alive(detached), tag).toBe(true);
   };
   try {
     await controller.start(input("finish finish"));
