@@ -45,6 +45,15 @@ export default function (pi) {
     }
     return { code: 0, stdout: "accepted", stderr: "", stdoutTruncated: false, stderrTruncated: false };
   } });
+  // Newer Pi emits no agent_settled when a run fails before it starts (#77).
+  // Breaking the tool loadout once makes the first wake's run fail there.
+  let breakStart = false;
+  let broken = false;
+  pi.on("before_agent_start", (event) => {
+    if (!breakStart || event.messageType !== "custom" || !event.systemPromptOptions) return;
+    breakStart = false;
+    event.systemPromptOptions.selectedTools = undefined;
+  });
   // This hook deliberately follows the scheduler hook. Starting a run is not
   // proof that its agent_start event has reached the parent yet.
   pi.on("agent_start", async () => {
@@ -57,6 +66,7 @@ export default function (pi) {
     streamSimple(model, context) {
       if (JSON.stringify(context.messages).includes("SETTLEMENT_RACE")) race = true;
       if (JSON.stringify(context.messages).includes("DURING_ACCEPTANCE")) duringAcceptance = true;
+      if (JSON.stringify(context.messages).includes("BREAK_START") && !broken) breakStart = broken = true;
       const submitted = context.messages.some(m => m.role === "toolResult" && m.toolName === "scheduler_submit");
       const call = { type: "toolCall", id: "schedule_once", name: "scheduler_submit", arguments: {
         reentryPrompt: "Inspect this completed heartbeat; never rerun it or inspect/administer OMQueue."
@@ -154,6 +164,11 @@ it("retains a real idle scheduler child, wakes it through steering and callback,
     // as its own turn once the run settles, and the child waits for it.
     await controller.start({ ...input, prompt: "DURING_ACCEPTANCE: schedule one heartbeat" });
     await vi.waitFor(() => expect(pongs[3]).toMatchObject({ outcome: "completed", finalText: "CALLBACK_PROCESSED" }), { timeout: 10_000 });
+
+    // If that wake's run fails before it starts, its turn is requested again,
+    // so the child still processes it and settles instead of waiting forever.
+    await controller.start({ ...input, prompt: "DURING_ACCEPTANCE BREAK_START: schedule one heartbeat" });
+    await vi.waitFor(() => expect(pongs[4]).toMatchObject({ outcome: "completed", finalText: "CALLBACK_PROCESSED" }), { timeout: 15_000 });
   } finally {
     await controller.shutdown();
     for (const [key, value] of Object.entries(previous)) {
@@ -162,4 +177,4 @@ it("retains a real idle scheduler child, wakes it through steering and callback,
     }
     await rm(root, { recursive: true, force: true });
   }
-}, 30_000);
+}, 45_000);

@@ -19,9 +19,12 @@ function setup() {
   const send = createHeldDelivery(pi, { onSent });
   const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
   const emit = async (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
-  const start = async () => {
+  // Pi starts a requested turn's run with that message.
+  const start = async (withRequested = true) => {
     idle = false;
     await emit("agent_start");
+    const [requested, options] = sendMessage.mock.calls.at(-1) ?? [];
+    if (withRequested && options?.triggerTurn) await emit("message_start", { message: { role: "custom", ...requested } });
   };
   const settle = async (stopReason = "stop", event: object = {}) => {
     await emit("message_end", { message: { role: "assistant", stopReason } });
@@ -192,21 +195,25 @@ describe("held delivery", () => {
       for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
     };
     const sent = () => sendMessage.mock.calls.map(([message, options]) => [message.customType, options]);
-    return { sends, emit, sent, setIdle: (value: boolean) => { idle = value; } };
+    const start = async () => {
+      idle = false;
+      await emit("agent_start");
+      const [requested, options] = sendMessage.mock.calls.at(-1) ?? [];
+      if (options?.triggerTurn) await emit("message_start", { message: { role: "custom", ...requested } });
+    };
+    return { sends, emit, start, sent, setIdle: (value: boolean) => { idle = value; } };
   }
 
   it("starts one turn per settle across instances, so an interrupt of it stops the rest", async () => {
-    const { sends: [first, second], emit, sent, setIdle } = instances(2);
+    const { sends: [first, second], emit, start, sent, setIdle } = instances(2);
     await emit("session_start");
-    setIdle(false);
-    await emit("agent_start");
+    await start();
     first({ customType: "a", content: "a", details: undefined });
     second({ customType: "b", content: "b", details: undefined });
     setIdle(true); // newer Pi: a turn started inside agent_settled is deferred
     await emit("agent_settled", {});
     expect(sent()).toEqual([["a", TURN]]);
-    setIdle(false);
-    await emit("agent_start");
+    await start();
     await emit("message_end", { message: { role: "assistant", stopReason: "aborted" } });
     setIdle(true);
     await emit("agent_settled", {});
@@ -214,25 +221,24 @@ describe("held delivery", () => {
   });
 
   it("holds a message from another instance while a requested turn has not started (#77)", async () => {
-    const { sends: [first, second], emit, sent, setIdle } = instances(2);
+    const { sends: [first, second], emit, start, sent, setIdle } = instances(2);
     await emit("session_start");
     first({ customType: "a", content: "a", details: undefined });
     // Newer Pi still reports idle while that turn waits for the settle
     // handlers to finish, e.g. one that awaits.
     second({ customType: "b", content: "b", details: undefined });
     expect(sent()).toEqual([["a", TURN]]);
-    setIdle(false);
-    await emit("agent_start");
+    await start();
     await emit("message_end", { message: { role: "assistant", stopReason: "aborted" } });
     setIdle(true);
     await emit("agent_settled", {});
     expect(sent()).toEqual([["a", TURN], ["b", {}]]);
   });
 
-  it("appends a message whose turn never starts and moves on, across instances (#77)", async () => {
+  it("retries a turn that never starts once, then appends its message and moves on, across instances (#77)", async () => {
     vi.useFakeTimers();
     try {
-      const { sends: [first, second], emit, sent, setIdle } = instances(2);
+      const { sends: [first, second], emit, start, sent, setIdle } = instances(2);
       await emit("session_start");
       first({ customType: "a", content: "a", details: undefined });
       second({ customType: "b", content: "b", details: undefined });
@@ -241,15 +247,41 @@ describe("held delivery", () => {
       expect(sent()).toEqual([["a", TURN]]);
       setIdle(true); // newer Pi: the run failed before it started, no settle
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
-      await vi.advanceTimersByTimeAsync(600);
-      expect(sent()).toEqual([["a", TURN], ["a", {}], ["b", TURN]]);
-      setIdle(false);
-      await emit("agent_start");
+      expect(sent()).toEqual([["a", TURN], ["a", TURN]]);
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS + 600);
+      expect(sent()).toEqual([["a", TURN], ["a", TURN], ["a", {}], ["b", TURN]]);
+      await start();
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
-      expect(sent()).toHaveLength(3);
+      expect(sent()).toHaveLength(4);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("retries a requested turn whose message another run started without (#77)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, start, settle, sent } = setup();
+      send(message(1));
+      await start(false); // a user prompt won the race; message 1 never entered
+      await settle();
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
+      expect(sent()).toEqual([[1, TURN], [1, TURN]]);
+      await start();
+      await settle();
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
+      expect(sent()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("appends a requested turn's message when the run is interrupted before it enters", async () => {
+    const { send, start, settle, sent } = setup();
+    send(message(1));
+    await start(false);
+    await settle("aborted");
+    expect(sent()).toEqual([[1, TURN], [1, {}]]);
   });
 
   it.each(["print", "json"])("queues straight to the follow-up queue in %s mode, which drains within the run", async (mode) => {

@@ -51,7 +51,7 @@ export default function (pi) {
   let breakStart = false;
   pi.on("before_agent_start", (event) => {
     const wake = event.messageType === "custom" && JSON.stringify(event.message).match(/WAKE_[A-Z]+/)?.[0];
-    if (!breakStart || !wake) return;
+    if (!breakStart || !wake || !event.systemPromptOptions) return;
     breakStart = false;
     log("start broken " + wake);
     event.systemPromptOptions.selectedTools = undefined;
@@ -198,13 +198,12 @@ it(`recovers when a delivery turn fails before it starts on Pi ${PI_VERSION}`, a
   const { pi, state, lines, transcript } = await launch();
   await pi.prompt("GO F");
   await vi.waitFor(async () => expect((await lines()).filter(line => line === "wake received")).toHaveLength(2), { timeout: 10_000 });
-  // Newer Pi fails to start the first wake's turn; the other wake still gets
-  // its own, and neither keepalive is stranded.
+  // Newer Pi fails to start the first wake's run once. Its turn is requested
+  // again, both wakes get one, and neither keepalive is stranded.
   const broken = (await lines()).find(line => line.startsWith("start broken"))?.split(" ")[2];
   if (NEWER_PI) expect(broken).toMatch(/^WAKE_[FG]$/);
-  const other = broken === "WAKE_F" ? "WAKE_G" : "WAKE_F";
-  await vi.waitFor(async () => expect((await transcript()).replies).toContain(`SAW_${other}`), { timeout: 15_000 });
-  await vi.waitFor(() => expect(state.pending).toBe(0), { timeout: 10_000 });
+  await vi.waitFor(async () => expect((await transcript()).replies).toEqual(expect.arrayContaining(["SAW_WAKE_F", "SAW_WAKE_G"])), { timeout: 15_000 });
+  await vi.waitFor(() => expect(state.pending).toBe(0), { timeout: 5_000 });
   const { delivered } = await transcript();
   expect(delivered.sort()).toEqual(["WAKE_F", "WAKE_G"]);
 }, 40_000);

@@ -52,8 +52,9 @@ export interface HeldDeliveryOptions {
  *
  * A run can fail before it starts: newer Pi then emits no agent_settled, and
  * the message that requested it never enters the conversation. If Pi stays
- * idle without an agent_start for START_TIMEOUT_MS, that message is appended
- * without a turn, as after an interrupt, and the next held message is sent.
+ * idle for START_TIMEOUT_MS without that message entering it, its turn is
+ * requested once more; after a second failure it is appended without a turn,
+ * as after an interrupt, and the next held message is sent.
  *
  * Print and JSON modes have no interrupt or dequeue, and the locked Pi 0.81.1
  * does not wait for a turn started inside agent_settled before they exit.
@@ -92,23 +93,35 @@ export function createHeldDelivery(
     options.onSent?.(message, turn);
   };
 
+  // The message whose turn this instance requested, until it enters the
+  // conversation, and the messages whose turn already failed to start once.
+  let starting: { token: object; message: HeldMessage } | undefined;
+  const retried = new WeakSet<HeldMessage>();
   let startWatch: ReturnType<typeof setTimeout> | undefined;
-  const watchStart = (token: object, message: HeldMessage) => {
+  const watchStart = () => {
     if (startWatch) clearTimeout(startWatch);
     startWatch = setTimeout(() => {
       startWatch = undefined;
-      if (shared().starting !== token) return;
+      if (!starting) return;
       // Still preparing the run (newer Pi), or another run holds the session.
       if (!(ctx?.isIdle() ?? true)) {
-        watchStart(token, message);
+        watchStart();
         return;
       }
-      shared().starting = undefined;
+      const { token, message } = starting;
+      starting = undefined;
+      if (shared().starting === token) shared().starting = undefined;
       busy = false;
-      try {
-        send(message, false);
-      } catch {
-        // The session is gone; nothing can take the message.
+      // Try its turn once more; a second failure appends it without one.
+      if (retried.has(message)) {
+        try {
+          send(message, false);
+        } catch {
+          // The session is gone; nothing can take the message.
+        }
+      } else {
+        retried.add(message);
+        held.unshift(message);
       }
       release();
     }, START_TIMEOUT_MS);
@@ -119,14 +132,16 @@ export function createHeldDelivery(
     const token = {};
     busy = true;
     shared().starting = token;
+    starting = { token, message };
     try {
       send(message, true);
     } catch (error) {
       busy = false;
+      starting = undefined;
       if (shared().starting === token) shared().starting = undefined;
       throw error;
     }
-    watchStart(token, message);
+    watchStart();
   };
 
   const startNext = () => {
@@ -189,6 +204,13 @@ export function createHeldDelivery(
     shared().starting = undefined;
   });
 
+  // The requested turn's message entered the conversation: it started.
+  pi.on("message_start", (event) => {
+    const message = event.message as { role?: string; customType?: string; content?: unknown };
+    if (starting && message.role === "custom" && message.customType === starting.message.customType
+      && message.content === starting.message.content) starting = undefined;
+  });
+
   // Older Pi has no `aborted` on agent_settled; the last assistant stop says it.
   pi.on("message_end", (event) => {
     const message = event.message as { role?: string; stopReason?: string };
@@ -204,7 +226,11 @@ export function createHeldDelivery(
     busy = false;
     maintenance = false;
     if (aborted) {
-      for (const message of held.splice(0)) send(message, false);
+      // A requested turn interrupted before its message entered the
+      // conversation is appended like the held ones.
+      const unstarted = starting?.message;
+      starting = undefined;
+      for (const message of unstarted ? [unstarted, ...held.splice(0)] : held.splice(0)) send(message, false);
       return;
     }
     // Another instance already asked for this settle's turn.
@@ -217,6 +243,7 @@ export function createHeldDelivery(
     retry = undefined;
     if (startWatch) clearTimeout(startWatch);
     startWatch = undefined;
+    starting = undefined;
     shared().starting = undefined;
     held.length = 0;
     busy = false;
