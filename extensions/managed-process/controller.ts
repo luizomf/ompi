@@ -162,6 +162,8 @@ interface ProcessRecord extends ManagedProcessView {
   forceClose?: NodeJS.Timeout;
   pendingExitCode?: number | null;
   pendingExitSignal?: NodeJS.Signals | null;
+  // Group signals refused with EPERM, settled when the record finishes.
+  deniedSignals: Map<"sigterm" | "sigkill", string>;
   closed: Promise<void>;
   resolveClosed: () => void;
 }
@@ -169,7 +171,7 @@ interface ProcessRecord extends ManagedProcessView {
 type GroupProbe =
   | { kind: "present" }
   | { kind: "gone" }
-  | { kind: "failed"; error: string };
+  | { kind: "failed"; code: string; error: string };
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -233,6 +235,7 @@ function probeGroup(pgid: number | undefined): GroupProbe {
     if (errorCode(error) === "ESRCH") return { kind: "gone" };
     return {
       kind: "failed",
+      code: errorCode(error),
       error: `Process-group probe failed (${errorCode(error)}): ${message(error)}`,
     };
   }
@@ -247,6 +250,7 @@ function signalGroup(pgid: number | undefined, signal: NodeJS.Signals): GroupPro
     if (errorCode(error) === "ESRCH") return { kind: "gone" };
     return {
       kind: "failed",
+      code: errorCode(error),
       error: `Process-group ${signal} failed (${errorCode(error)}): ${message(error)}`,
     };
   }
@@ -353,6 +357,7 @@ export class ManagedProcessController {
         errorsOmitted: 0,
         possibleEscapedDescendants: false,
       },
+      deniedSignals: new Map(),
       closed,
       resolveClosed,
     };
@@ -521,7 +526,27 @@ export class ManagedProcessController {
     }
     record.cleanup[signal] = "failed";
     record.cleanup.group = "unknown";
+    // macOS refuses a group signal with EPERM, not ESRCH, while every member
+    // is an exited but unreaped zombie, as the leader is between its exit and
+    // Node reaping it. finish() decides once the leader's outcome is known.
+    if (probe.code === "EPERM") {
+      record.deniedSignals.set(signal, probe.error);
+      return;
+    }
     this.addCleanupError(record, probe.error);
+  }
+
+  // A denied group signal is no failure when the leader then reported its
+  // outcome and a later probe found the group gone: only zombies refused it.
+  // Otherwise (a live member this process may not signal, a group that
+  // outlived the leader) the refusal stays a cleanup error.
+  private settleDeniedSignals(record: ProcessRecord): void {
+    const reaped = record.pendingExitCode !== undefined || record.pendingExitSignal !== undefined;
+    for (const [signal, error] of record.deniedSignals) {
+      if (reaped && record.cleanup.group === "gone") record.cleanup[signal] = "group_gone";
+      else this.addCleanupError(record, error);
+    }
+    record.deniedSignals.clear();
   }
 
   private captureGroupOutcome(record: ProcessRecord, probe: GroupProbe, final: boolean): void {
@@ -555,6 +580,7 @@ export class ManagedProcessController {
     if (record.forceClose) clearTimeout(record.forceClose);
     record.active = false;
     record.endedAt = this.now();
+    this.settleDeniedSignals(record);
     if (record.cleanup.status !== "not_attempted") {
       if (record.pendingExitSignal) {
         record.cleanup.leader = "signaled";
