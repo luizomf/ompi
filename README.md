@@ -47,8 +47,10 @@ copying the tree between hosts. If Vitest exits with `Cannot find native
 binding`, check `ls node_modules/@rolldown/` and `npm config get omit`, then
 rerun `npm ci` on that machine without `optional` omitted.
 
-`just research` names the global extension locations explicitly. On a fresh
-machine, create those links from the repository root after reviewing the source:
+`just research` loads Browser Fetch and Codex Search from this checkout. To have
+them in every normal Pi session too, link the ones you use (Codex Search only
+where `codex_search` is installed) from the repository root, after reviewing the
+source:
 
 ```sh
 mkdir -p "${HOME}/.pi/agent/extensions"
@@ -62,8 +64,6 @@ according to the linked repository before using `orchestrate`.
 Verify those profile inputs without printing their contents:
 
 ```sh
-test -f "${HOME}/.pi/agent/extensions/browser-fetch/index.ts"
-test -f "${HOME}/.pi/agent/extensions/codex-search/index.ts"
 test -f "${HOME}/.pi/agent/skills/handoff/SKILL.md"
 test -f "${HOME}/.pi/agent/skills/tmux-worker/SKILL.md"
 test -f "${HOME}/.pi/agent/skills/wormhole/SKILL.md"
