@@ -7,8 +7,8 @@ export const START_TIMEOUT_MS = 5_000;
 
 // The turn one instance asked Pi to start that has not reached agent_start
 // yet, shared by every instance on the session. While it is set, no instance
-// starts another turn, so Pi runs at most one delivery turn per settle: newer
-// Pi defers a turn started inside agent_settled and still reports idle until
+// starts another turn, so Pi runs at most one delivery turn per settle: it
+// defers a turn started inside agent_settled and still reports idle until
 // it starts, and an interrupt of the first could not stop a second. Every
 // extension's context returns the same session manager, so it keys the state.
 interface TurnState {
@@ -41,30 +41,27 @@ export interface HeldDeliveryOptions {
  * stands.
  *
  * Compaction and tree navigation rewrite the conversation while no run is
- * active. Newer Pi reports them through `isIdle()`; older Pi reports idle, so
- * there the `session_before_*` event starts a hold that ends with the result
- * event, the event's abort signal, or the next settle. While messages are held
- * and no run is active, delivery is re-checked shortly, so a cancelled or
- * failed operation that emits no result event does not strand them.
+ * active, and Pi reports them through `isIdle()`. While messages are held and
+ * no run is active, delivery is re-checked shortly, so a cancelled operation
+ * that emits no result event does not strand them.
  *
  * Each extension owns its own instance; at most one of them starts a turn per
  * settle, and none starts one while another's turn has not started yet.
  *
- * A run can fail before it starts: newer Pi then emits no agent_settled, and
+ * A run can fail before it starts: Pi then emits no agent_settled, and
  * the message that requested it never enters the conversation. If Pi stays
  * idle for START_TIMEOUT_MS without that message entering it, its turn is
  * requested once more; after a second failure it is appended without a turn,
  * as after an interrupt, and the next held message is sent. Pi marks a run
  * active as soon as it is requested, so a session still idle right after the
- * request means newer Pi deferred the turn until every agent_settled handler
+ * request means Pi deferred the turn until every agent_settled handler
  * returns. That wait is no failure, however long a handler awaits: the clock
  * starts when the deferred run begins preparing (before_agent_start, or an
  * automatic compaction ahead of it).
  *
- * Print and JSON modes have no interrupt or dequeue, and the locked Pi 0.81.1
- * does not wait for a turn started inside agent_settled before they exit.
- * There every message goes straight to the follow-up queue, which drains
- * within the current run.
+ * Print and JSON modes have no interrupt or dequeue to protect against. There
+ * every message goes straight to the follow-up queue, which drains within the
+ * current run.
  */
 export function createHeldDelivery(
   pi: ExtensionAPI,
@@ -74,8 +71,6 @@ export function createHeldDelivery(
   // Set synchronously when this module starts a turn, before Pi's agent_start.
   let busy = false;
   let ctx: ExtensionContext | undefined;
-  let lastStopAborted = false;
-  let maintenance = false;
   const own: TurnState = { starting: undefined };
   const shared = (): TurnState => {
     let key: object | undefined;
@@ -128,7 +123,7 @@ export function createHeldDelivery(
     startWatch = setTimeout(() => {
       startWatch = undefined;
       if (!starting) return;
-      // Still preparing the run (newer Pi), or another run holds the session.
+      // Still preparing the run, or another run holds the session.
       if (!(ctx?.isIdle() ?? true)) {
         watchStart();
         return;
@@ -152,7 +147,7 @@ export function createHeldDelivery(
       if (shared().starting === token) shared().starting = undefined;
       throw error;
     }
-    // Pi marks a started run active synchronously; still idle means newer Pi
+    // Pi marks a started run active synchronously; still idle means Pi
     // queued the turn behind the agent_settled handlers still running.
     if (starting?.token === token && ctx?.isIdle()) starting.deferred = true;
     else watchStart();
@@ -177,7 +172,7 @@ export function createHeldDelivery(
     }
   };
 
-  const ready = () => !busy && !maintenance && shared().starting === undefined && (ctx?.isIdle() ?? true);
+  const ready = () => !busy && shared().starting === undefined && (ctx?.isIdle() ?? true);
 
   let retry: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
@@ -197,33 +192,21 @@ export function createHeldDelivery(
     ctx = current;
   });
 
-  const hold = (event: unknown, current: ExtensionContext) => {
-    ctx = current;
-    // Newer Pi already reports this operation as not idle.
-    if (!current.isIdle()) return;
-    maintenance = true;
-    (event as { signal?: AbortSignal }).signal?.addEventListener("abort", () => {
-      maintenance = false;
-      release();
-    }, { once: true });
-  };
   pi.on("session_before_compact", (event, current) => {
+    ctx = current;
     // An automatic compaction runs as a deferred run prepares; a manual one
     // can come at any time.
     if (event.reason !== "manual") deferredRunBegan();
-    hold(event, current);
   });
-  pi.on("session_before_tree", hold);
   // Pi emits these before it clears its compaction state and reconnects the
   // agent, so release on the next macrotask.
   const resume = (_event: unknown, current: ExtensionContext) => {
     ctx = current;
-    maintenance = false;
     setTimeout(release, 0);
   };
   pi.on("session_compact", resume);
   pi.on("session_tree", resume);
-  (pi.on as (event: string, handler: typeof resume) => void)("session_compact_failed", resume);
+  pi.on("session_compact_failed", resume);
 
   pi.on("before_agent_start", (_event, current) => {
     ctx = current;
@@ -243,21 +226,12 @@ export function createHeldDelivery(
       && message.content === starting.message.content) starting = undefined;
   });
 
-  // Older Pi has no `aborted` on agent_settled; the last assistant stop says it.
-  pi.on("message_end", (event) => {
-    const message = event.message as { role?: string; stopReason?: string };
-    if (message.role === "assistant") lastStopAborted = message.stopReason === "aborted";
-  });
-
   pi.on("agent_settled", (event, current) => {
     ctx = current;
     // A stale settled hook, or another extension's turn, can make Pi busy here.
     if (!current.isIdle()) return;
-    const aborted = (event as { aborted?: boolean }).aborted ?? lastStopAborted;
-    lastStopAborted = false;
     busy = false;
-    maintenance = false;
-    if (aborted) {
+    if (event.aborted) {
       // A requested turn interrupted before its message entered the
       // conversation is appended like the held ones.
       const unstarted = starting?.message;
@@ -282,7 +256,6 @@ export function createHeldDelivery(
     shared().starting = undefined;
     held.length = 0;
     busy = false;
-    maintenance = false;
     ctx = undefined;
   });
 

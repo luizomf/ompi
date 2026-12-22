@@ -409,8 +409,7 @@ export function registerSchedulerExtension(
   });
 
   pi.on("agent_settled", (_event, ctx) => {
-    // On older Pi a previous settled hook may still be draining while a new
-    // run starts. Never release its consumed wakes while that run is busy.
+    // Another settled handler can already have made Pi busy again. Never release its consumed wakes while that run is busy.
     if (!ctx.isIdle()) return;
     for (const [id, hold] of deliveryHolds) {
       if (hold.consumed) deliveryHolds.delete(id);

@@ -88,7 +88,7 @@ const alive = (pid: number) => {
   }
 };
 
-// Findings for #71, on the locked Pi and on Pi 1.8.0: the helper and its
+// Findings for #71: the helper and its
 // process group never outlive the child, whether the helper finishes, the
 // child is interrupted, or the parent shuts down. A descendant that starts its
 // own session is out of the extension's reach: it survives every path, and

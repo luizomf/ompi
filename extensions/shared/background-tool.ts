@@ -121,7 +121,7 @@ export function createBackgroundToolManager(
       const { execute, renderResult: _renderResult, ...definition } = tool;
       return {
         ...definition,
-        async execute(toolCallId, params, signal, onUpdate, ctx: ExtensionContext) {
+        async execute(toolCallId, params, signal, onUpdate, ctx) {
           if (signal?.aborted) throw new Error(`${tool.name} was cancelled before background work started.`);
           if (closed) throw new Error(`The ${options.namespace} background tool manager has shut down.`);
           if (active.size >= maxActive) {

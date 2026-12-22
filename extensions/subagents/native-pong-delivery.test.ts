@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { RpcSubprocess } from "./rpc-child.ts";
@@ -9,7 +8,6 @@ import { RpcSubprocess } from "./rpc-child.ts";
 // The locked Pi by default. Point OMPI_NATIVE_PI_CLI at another Pi's dist/cli.js
 // to check a different runtime by hand.
 const PI_CLI = process.env.OMPI_NATIVE_PI_CLI ?? resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
-const NEWER_PI = Number(JSON.parse(readFileSync(join(dirname(PI_CLI), "..", "package.json"), "utf8")).version.split(".")[0]) >= 1;
 
 // A real root RPC Pi whose tool completes "subagents" mid-run through the
 // delivery module, alongside another turn-triggering follow-up. Only the model
@@ -168,8 +166,7 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
     return { replies, pongs };
   };
   // Pi's TUI Esc/dequeue drop queued extension follow-ups through clearQueue.
-  // RPC exposes it on newer Pi only; elsewhere this request just fails.
-  const clearQueue = () => parent.request({ type: "clear_queue" }).catch(() => undefined);
+  const clearQueue = () => parent.request({ type: "clear_queue" });
   try {
     await parent.prompt("GO 1 300");
     await vi.waitFor(async () => expect(await lines()).toContain("tool started"), { timeout: 10_000 });
@@ -201,15 +198,10 @@ it("never queues a pong while the parent is busy, delivers each once, and lets a
     expect(compacted.pongs.filter(pong => pong === "PONG_CONTENT_5")).toHaveLength(1);
     expect(compacted.replies.filter(reply => reply === "SAW_5")).toHaveLength(1);
 
-    // Newer Pi reports the navigation through isIdle(), so the pong follows its
-    // cancellation without any turn; older Pi releases it at the next settle.
+    // Pi reports the navigation through isIdle(), so the pong follows its
+    // cancellation without any other turn.
     await parent.prompt("/treeback");
     await vi.waitFor(async () => expect((await lines()).some(line => line.startsWith("tree result"))).toBe(true), { timeout: 10_000 });
-    if (!NEWER_PI) {
-      await sleep(1_000);
-      expect((await transcript()).replies).not.toContain("SAW_6");
-      await parent.prompt("hello");
-    }
     await vi.waitFor(async () => expect((await transcript()).replies).toContain("SAW_6"), { timeout: 10_000 });
     await sleep(500);
     expect((await transcript()).replies.filter(reply => reply === "SAW_6")).toHaveLength(1);

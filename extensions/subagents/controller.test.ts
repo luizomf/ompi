@@ -167,7 +167,7 @@ describe("SubagentController", () => {
     children[0].emit({ type: "scheduler_pending", scheduler: { count: 0, pendingIds: [], omitted: 0 } });
     expect(children[0].closed).toBe(false);
     children[0].emit({ type: "agent_start" });
-    // A stale settled event from an older Pi must not close the new run.
+    // A stale settled event must not close the new run.
     children[0].emit({ type: "agent_settled" });
     expect(children[0].closed).toBe(false);
     expect(controller.list()[0].state).toBe("running");

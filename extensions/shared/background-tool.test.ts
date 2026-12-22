@@ -2,12 +2,13 @@ import {
   initTheme,
   type AgentToolResult,
   type ExtensionAPI,
-  type ExtensionContext,
+  type ExtensionToolContext,
   type MessageRenderer,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
+import { RENDER_HINTS } from "../tests/render-hints.ts";
 import { createBackgroundToolManager } from "./background-tool.ts";
 
 function deferred<T>() {
@@ -87,7 +88,7 @@ describe("background tool wrapper", () => {
       { query: "bash" },
       undefined,
       undefined,
-      { cwd: "/repo" } as ExtensionContext,
+      { cwd: "/repo" } as ExtensionToolContext,
     );
 
     expect(accepted.content[0]).toMatchObject({
@@ -135,7 +136,7 @@ describe("background tool wrapper", () => {
     };
     const wrapped = createBackgroundToolManager(pi, { namespace: "test" }).wrapTool(original);
     let idle = false;
-    const ctx = { cwd: "/repo", isIdle: () => idle } as unknown as ExtensionContext;
+    const ctx = { cwd: "/repo", isIdle: () => idle } as unknown as ExtensionToolContext;
     const emit = async (event: string, payload: unknown = {}) => {
       for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
     };
@@ -171,7 +172,7 @@ describe("background tool wrapper", () => {
       { query: "bash" },
       undefined,
       undefined,
-      { cwd: "/repo" } as ExtensionContext,
+      { cwd: "/repo" } as ExtensionToolContext,
     );
     failure.reject(new Error("provider unavailable"));
     await vi.waitFor(() => expect(messages).toHaveLength(1));
@@ -201,7 +202,7 @@ describe("background tool wrapper", () => {
       { query: "bash" },
       undefined,
       undefined,
-      { cwd: "/repo", mode: "print" } as ExtensionContext,
+      { cwd: "/repo", mode: "print" } as ExtensionToolContext,
     ).then((result) => {
       settled = true;
       return result;
@@ -244,7 +245,7 @@ describe("background tool wrapper", () => {
       { query: "bash" },
       undefined,
       undefined,
-      { cwd: "/repo", mode: "print" } as ExtensionContext,
+      { cwd: "/repo", mode: "print" } as ExtensionToolContext,
     );
 
     await vi.waitFor(() => expect(taskSignal).toBeDefined());
@@ -274,8 +275,8 @@ describe("background tool wrapper", () => {
       bg: (_color: string, text: string) => text,
     };
 
-    const collapsed = renderer(message, { expanded: false }, theme as never)?.render(120).join("\n");
-    const expanded = renderer(message, { expanded: true }, theme as never)?.render(120).join("\n");
+    const collapsed = renderer(message, { expanded: false, ...RENDER_HINTS }, theme as never)?.render(120).join("\n");
+    const expanded = renderer(message, { expanded: true, ...RENDER_HINTS }, theme as never)?.render(120).join("\n");
 
     expect(collapsed).toContain("[BACKGROUND #1 slow_search] completed");
     expect(collapsed).toMatch(/delivered to its owning live Pi session/i);
@@ -309,7 +310,7 @@ describe("background tool wrapper", () => {
         theme: { fg: (color: string, text: string) => `[${color}]${text}` },
         setStatus: (key: string, value: string | undefined) => statuses.push([key, value]),
       },
-    } as unknown as ExtensionContext;
+    } as unknown as ExtensionToolContext;
 
     for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
     await wrapped.execute("call-1", { query: "bash" }, undefined, undefined, ctx);
@@ -351,12 +352,12 @@ describe("background tool wrapper", () => {
       { query: "nope" },
       cancelled.signal,
       undefined,
-      { cwd: "/repo" } as ExtensionContext,
+      { cwd: "/repo" } as ExtensionToolContext,
     )).rejects.toThrow("cancelled");
     expect(callSignals).toEqual([]);
 
     const turn = new AbortController();
-    await wrapped.execute("accepted", { query: "bash" }, turn.signal, undefined, { cwd: "/repo" } as ExtensionContext);
+    await wrapped.execute("accepted", { query: "bash" }, turn.signal, undefined, { cwd: "/repo" } as ExtensionToolContext);
     turn.abort();
     expect(callSignals[0]?.aborted).toBe(false);
     completion.resolve({ content: [{ type: "text", text: "done" }], details: undefined });
@@ -380,14 +381,14 @@ describe("background tool wrapper", () => {
     const manager = createBackgroundToolManager(pi, { namespace: "test" });
     const wrapped = manager.wrapTool(original);
 
-    await wrapped.execute("call-1", { query: "bash" }, undefined, undefined, { cwd: "/repo" } as ExtensionContext);
+    await wrapped.execute("call-1", { query: "bash" }, undefined, undefined, { cwd: "/repo" } as ExtensionToolContext);
     expect(taskSignal?.aborted).toBe(false);
 
     await Promise.all((handlers.get("session_shutdown") ?? []).map((handler) => handler({}, {})));
     expect(taskSignal?.aborted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(messages).toEqual([]);
-    await expect(wrapped.execute("call-2", { query: "late" }, undefined, undefined, { cwd: "/repo" } as ExtensionContext))
+    await expect(wrapped.execute("call-2", { query: "late" }, undefined, undefined, { cwd: "/repo" } as ExtensionToolContext))
       .rejects.toThrow("shut down");
   });
 });
