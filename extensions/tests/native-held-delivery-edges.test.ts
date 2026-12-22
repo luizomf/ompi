@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { START_TIMEOUT_MS } from "../shared/held-delivery.ts";
 import { RpcSubprocess } from "../subagents/rpc-child.ts";
 
 // Held-delivery edges left after #75 (#77), each against a real root RPC Pi.
@@ -221,6 +222,21 @@ it(`never starts a second delivery turn from a deliver() during a later settle h
   expect(delivered.sort()).toEqual(["RESULT_D", "WAKE_D"]);
   expect(replies.filter(reply => reply.startsWith("SAW_"))).toEqual([]);
   expect((await lines()).filter(line => line === "delivery waiting")).toHaveLength(1);
+}, 40_000);
+
+it(`waits out a settle handler slower than the start timeout without a second turn on Pi ${PI_VERSION}`, async () => {
+  const { pi, lines, transcript, gate } = await launch();
+  await pi.prompt("GO D");
+  await vi.waitFor(async () => expect(await lines()).toContain("gate waiting"), { timeout: 10_000 });
+  // Newer Pi defers the wake's turn until this handler returns and reports
+  // idle meanwhile; that wait is no failed start (#80).
+  await sleep(START_TIMEOUT_MS + 1_500);
+  await writeFile(gate, "");
+  await vi.waitFor(async () => expect((await transcript()).replies).toEqual(expect.arrayContaining(["SAW_WAKE_D", "SAW_RESULT_D"])), { timeout: 10_000 });
+  await sleep(1_000);
+  const { delivered, replies } = await transcript();
+  expect(delivered.sort()).toEqual(["RESULT_D", "WAKE_D"]);
+  expect(replies.filter(reply => reply.startsWith("SAW_")).sort()).toEqual(["SAW_RESULT_D", "SAW_WAKE_D"]);
 }, 40_000);
 
 it(`releases a message held across a cancelled manual compaction on Pi ${PI_VERSION}`, async () => {

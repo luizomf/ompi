@@ -54,7 +54,12 @@ export interface HeldDeliveryOptions {
  * the message that requested it never enters the conversation. If Pi stays
  * idle for START_TIMEOUT_MS without that message entering it, its turn is
  * requested once more; after a second failure it is appended without a turn,
- * as after an interrupt, and the next held message is sent.
+ * as after an interrupt, and the next held message is sent. Pi marks a run
+ * active as soon as it is requested, so a session still idle right after the
+ * request means newer Pi deferred the turn until every agent_settled handler
+ * returns. That wait is no failure, however long a handler awaits: the clock
+ * starts when the deferred run begins preparing (before_agent_start, or an
+ * automatic compaction ahead of it).
  *
  * Print and JSON modes have no interrupt or dequeue, and the locked Pi 0.81.1
  * does not wait for a turn started inside agent_settled before they exit.
@@ -95,7 +100,7 @@ export function createHeldDelivery(
 
   // The message whose turn this instance requested, until it enters the
   // conversation, and the messages whose turn already failed to start once.
-  let starting: { token: object; message: HeldMessage } | undefined;
+  let starting: { token: object; message: HeldMessage; deferred: boolean } | undefined;
   const retried = new WeakSet<HeldMessage>();
   // The requested turn did not start: try it once more; a second failure
   // appends its message without a turn.
@@ -138,7 +143,7 @@ export function createHeldDelivery(
     const token = {};
     busy = true;
     shared().starting = token;
-    starting = { token, message };
+    starting = { token, message, deferred: false };
     try {
       send(message, true);
     } catch (error) {
@@ -147,6 +152,17 @@ export function createHeldDelivery(
       if (shared().starting === token) shared().starting = undefined;
       throw error;
     }
+    // Pi marks a started run active synchronously; still idle means newer Pi
+    // queued the turn behind the agent_settled handlers still running.
+    if (starting?.token === token && ctx?.isIdle()) starting.deferred = true;
+    else watchStart();
+  };
+
+  // The deferred run began preparing, so the settle emission is over and an
+  // idle session from here on is a run that failed to start.
+  const deferredRunBegan = () => {
+    if (!starting?.deferred) return;
+    starting.deferred = false;
     watchStart();
   };
 
@@ -191,7 +207,12 @@ export function createHeldDelivery(
       release();
     }, { once: true });
   };
-  pi.on("session_before_compact", hold);
+  pi.on("session_before_compact", (event, current) => {
+    // An automatic compaction runs as a deferred run prepares; a manual one
+    // can come at any time.
+    if (event.reason !== "manual") deferredRunBegan();
+    hold(event, current);
+  });
   pi.on("session_before_tree", hold);
   // Pi emits these before it clears its compaction state and reconnects the
   // agent, so release on the next macrotask.
@@ -203,6 +224,11 @@ export function createHeldDelivery(
   pi.on("session_compact", resume);
   pi.on("session_tree", resume);
   (pi.on as (event: string, handler: typeof resume) => void)("session_compact_failed", resume);
+
+  pi.on("before_agent_start", (_event, current) => {
+    ctx = current;
+    deferredRunBegan();
+  });
 
   pi.on("agent_start", (_event, current) => {
     ctx = current;
