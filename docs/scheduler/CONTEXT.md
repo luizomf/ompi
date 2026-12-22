@@ -220,10 +220,11 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   correlated `message_start` and idle `agent_settled`, or until it is appended
   without a turn: after an interrupt, or when Pi fails twice to start its turn
   (a requested turn whose wake has not entered after five idle seconds is
-  requested once more, so a managed child still gets a settle to close on). An unrelated start or stale settled hook while busy cannot
-  release it. The parent must wait for the
-  callback-processing turn to settle before completing the child, not close on
-  a zero snapshot alone. Failure and explicit interruption can still close it.
+  requested once more, so a managed child still gets a settle to close on).
+  An unrelated start or stale settled hook while busy cannot release it. The
+  parent must wait for the callback-processing turn to settle before completing
+  the child, not close on a zero snapshot alone. Failure and explicit
+  interruption can still close it.
 - Full confirmed Schedule cancellation (known coverage, creation finished, all
   known IDs disabled) explicitly releases local keepalive obligations. Partial
   or unknown cancellation retains them conservatively. Cancellation warns that

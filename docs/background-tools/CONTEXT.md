@@ -33,10 +33,10 @@ completes or fails, delivered only by the owning live Pi session and worded to
 preserve that boundary. It never enters Pi's follow-up queue, whose interrupt
 and dequeue paths drop extension messages: an idle session takes it as its own
 turn, a busy one holds it until it settles idle, and after an interrupted run,
-or when Pi fails twice to start its turn, it is appended without a turn (the shared
-held delivery, see Implementation ownership). Full text remains in model context while the
-TUI collapses it by default. In print mode, the same underlying result returns
-directly from the original tool call instead.
+or when Pi fails twice to start its turn, it is appended without a turn (the
+shared held delivery, see Implementation ownership). Full text remains in model
+context while the TUI collapses it by default. In print mode, the same
+underlying result returns directly from the original tool call instead.
 _Avoid_: Scheduler wake, pong, polling response
 
 ## Boundary contract
