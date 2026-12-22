@@ -43,10 +43,10 @@ export interface HeldDeliveryOptions {
  * Each extension owns its own instance; at most one of them starts a turn per
  * settle.
  *
- * Print mode has no interrupt or dequeue, and the locked Pi 0.81.1 does not
- * wait for a turn started inside agent_settled before print mode exits. There
- * every message goes straight to the follow-up queue, which drains within the
- * current run.
+ * Print and JSON modes have no interrupt or dequeue, and the locked Pi 0.81.1
+ * does not wait for a turn started inside agent_settled before they exit.
+ * There every message goes straight to the follow-up queue, which drains
+ * within the current run.
  */
 export function createHeldDelivery(
   pi: ExtensionAPI,
@@ -169,7 +169,7 @@ export function createHeldDelivery(
   });
 
   return (message) => {
-    if (ctx?.mode === "print") {
+    if (ctx?.mode === "print" || ctx?.mode === "json") {
       send(message, true, true);
       return;
     }

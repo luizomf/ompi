@@ -205,13 +205,13 @@ describe("held delivery", () => {
     expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN], ["b", {}]]);
   });
 
-  it("queues straight to the follow-up queue in print mode, which drains within the run", async () => {
+  it.each(["print", "json"])("queues straight to the follow-up queue in %s mode, which drains within the run", async (mode) => {
     const handlers = new Map<string, Handler>();
     const sendMessage = vi.fn();
     const onSent = vi.fn();
     const pi = { sendMessage, on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI;
     const send = createHeldDelivery(pi, { onSent });
-    const ctx = { mode: "print", isIdle: () => false } as unknown as ExtensionContext;
+    const ctx = { mode, isIdle: () => false } as unknown as ExtensionContext;
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
     send(message(1));

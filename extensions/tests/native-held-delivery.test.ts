@@ -213,10 +213,13 @@ it(`never queues a scheduler wake or background result while Pi ${PI_VERSION} is
   }
 }, 40_000);
 
-// Print mode on Pi 0.81.1 exits without waiting for a turn started inside
-// agent_settled, so a wake held until then was lost; there it must take the
-// follow-up queue, which drains within the run.
-it(`processes a scheduler wake that arrives mid-run in print mode on Pi ${PI_VERSION}`, async () => {
+// Print and JSON modes on Pi 0.81.1 exit without waiting for a turn started
+// inside agent_settled, so a wake held until then was lost; there it must take
+// the follow-up queue, which drains within the run.
+it.each([
+  ["print", ["-p", "GO P"]],
+  ["json", ["--mode", "json", "GO P"]],
+])(`processes a scheduler wake that arrives mid-run in %s mode on Pi ${PI_VERSION}`, async (_mode, prompt) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "ompi-native-held-print-")));
   const agentDir = join(root, "agent");
   const sessions = join(root, "sessions");
@@ -227,7 +230,7 @@ it(`processes a scheduler wake that arrives mid-run in print mode on Pi ${PI_VER
   await writeFile(extension, fixture);
   await writeFile(log, "");
   try {
-    const run = promisify(execFile)(process.execPath, [PI_CLI, "-p", "GO P", "--no-extensions", "--extension", extension,
+    const run = promisify(execFile)(process.execPath, [PI_CLI, ...prompt, "--no-extensions", "--extension", extension,
       "--model", "fixture/model", "--thinking", "off", "--tools", "scheduler_submit,bg_probe"], {
       cwd: root,
       env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions,
