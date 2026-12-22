@@ -179,10 +179,17 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
     let forceKill: NodeJS.Timeout | undefined;
     let settled = false;
 
+    // Pi can exit before the force-kill timer fires, e.g. right after
+    // session_shutdown aborts this call: a helper group that ignores SIGTERM
+    // would then outlive the session (#71). Exit handlers run synchronously,
+    // and so does process.kill.
+    const killOnExit = () => killProcessGroup(child, "SIGKILL");
+
     const cleanup = () => {
       if (timeout) clearTimeout(timeout);
       if (forceKill) clearTimeout(forceKill);
       request.signal?.removeEventListener("abort", abort);
+      process.off("exit", killOnExit);
     };
 
     const terminate = (reason: typeof termination) => {
@@ -208,6 +215,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
     }
 
     request.signal?.addEventListener("abort", abort, { once: true });
+    process.once("exit", killOnExit);
     timeout = setTimeout(() => terminate("timed out"), request.timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => stdout.append(chunk));
