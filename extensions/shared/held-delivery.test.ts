@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHeldDelivery, type HeldMessage } from "./held-delivery.ts";
+import { createHeldDelivery, START_TIMEOUT_MS, type HeldMessage } from "./held-delivery.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => void | Promise<void>;
 
@@ -19,9 +19,12 @@ function setup() {
   const send = createHeldDelivery(pi, { onSent });
   const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
   const emit = async (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
-  const start = async () => {
+  // Pi starts a requested turn's run with that message.
+  const start = async (withRequested = true) => {
     idle = false;
     await emit("agent_start");
+    const [requested, options] = sendMessage.mock.calls.at(-1) ?? [];
+    if (withRequested && options?.triggerTurn) await emit("message_start", { message: { role: "custom", ...requested } });
   };
   const settle = async (stopReason = "stop", event: object = {}) => {
     await emit("message_end", { message: { role: "assistant", stopReason } });
@@ -176,33 +179,112 @@ describe("held delivery", () => {
     expect(sent()).toEqual([[1, TURN]]); // only the failed attempt
   });
 
-  it("starts one turn per settle across instances, so an interrupt of it stops the rest", async () => {
+  // Several instances on one Pi, as each extension owns one.
+  function instances(count: number) {
     const handlers = new Map<string, Handler[]>();
-    let idle = false;
+    let idle = true;
     const sendMessage = vi.fn();
     const pi = {
       sendMessage,
       on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     } as unknown as ExtensionAPI;
-    const first = createHeldDelivery(pi);
-    const second = createHeldDelivery(pi);
-    const ctx = { isIdle: () => idle } as unknown as ExtensionContext;
-    // Like Pi, one event object reaches every handler.
+    const sends = Array.from({ length: count }, () => createHeldDelivery(pi));
+    // Like Pi, every instance sees one session manager and one event object.
+    const ctx = { isIdle: () => idle, sessionManager: {} } as unknown as ExtensionContext;
     const emit = async (name: string, event: unknown = {}) => {
       for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
     };
-    await emit("agent_start");
+    const sent = () => sendMessage.mock.calls.map(([message, options]) => [message.customType, options]);
+    const start = async () => {
+      idle = false;
+      await emit("agent_start");
+      const [requested, options] = sendMessage.mock.calls.at(-1) ?? [];
+      if (options?.triggerTurn) await emit("message_start", { message: { role: "custom", ...requested } });
+    };
+    return { sends, emit, start, sent, setIdle: (value: boolean) => { idle = value; } };
+  }
+
+  it("starts one turn per settle across instances, so an interrupt of it stops the rest", async () => {
+    const { sends: [first, second], emit, start, sent, setIdle } = instances(2);
+    await emit("session_start");
+    await start();
     first({ customType: "a", content: "a", details: undefined });
     second({ customType: "b", content: "b", details: undefined });
-    idle = true; // newer Pi: a turn started inside agent_settled is deferred
+    setIdle(true); // newer Pi: a turn started inside agent_settled is deferred
     await emit("agent_settled", {});
-    expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN]]);
-    idle = false;
-    await emit("agent_start");
+    expect(sent()).toEqual([["a", TURN]]);
+    await start();
     await emit("message_end", { message: { role: "assistant", stopReason: "aborted" } });
-    idle = true;
+    setIdle(true);
     await emit("agent_settled", {});
-    expect(sendMessage.mock.calls.map(([message, options]) => [message.customType, options])).toEqual([["a", TURN], ["b", {}]]);
+    expect(sent()).toEqual([["a", TURN], ["b", {}]]);
+  });
+
+  it("holds a message from another instance while a requested turn has not started (#77)", async () => {
+    const { sends: [first, second], emit, start, sent, setIdle } = instances(2);
+    await emit("session_start");
+    first({ customType: "a", content: "a", details: undefined });
+    // Newer Pi still reports idle while that turn waits for the settle
+    // handlers to finish, e.g. one that awaits.
+    second({ customType: "b", content: "b", details: undefined });
+    expect(sent()).toEqual([["a", TURN]]);
+    await start();
+    await emit("message_end", { message: { role: "assistant", stopReason: "aborted" } });
+    setIdle(true);
+    await emit("agent_settled", {});
+    expect(sent()).toEqual([["a", TURN], ["b", {}]]);
+  });
+
+  it("retries a turn that never starts once, then appends its message and moves on, across instances (#77)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sends: [first, second], emit, start, sent, setIdle } = instances(2);
+      await emit("session_start");
+      first({ customType: "a", content: "a", details: undefined });
+      second({ customType: "b", content: "b", details: undefined });
+      setIdle(false); // still preparing the run: keep waiting
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
+      expect(sent()).toEqual([["a", TURN]]);
+      setIdle(true); // newer Pi: the run failed before it started, no settle
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
+      expect(sent()).toEqual([["a", TURN], ["a", TURN]]);
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS + 600);
+      expect(sent()).toEqual([["a", TURN], ["a", TURN], ["a", {}], ["b", TURN]]);
+      await start();
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
+      expect(sent()).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a requested turn whose message another run started without (#77)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, start, settle, sent } = setup();
+      send(message(1));
+      await start(false); // a user prompt won the race; message 1 never entered
+      send(message(2));
+      await settle();
+      expect(sent()).toEqual([[1, TURN], [1, TURN]]);
+      await start();
+      await settle();
+      expect(sent()).toEqual([[1, TURN], [1, TURN], [2, TURN]]);
+      await start();
+      await settle();
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
+      expect(sent()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("appends a requested turn's message when the run is interrupted before it enters", async () => {
+    const { send, start, settle, sent } = setup();
+    send(message(1));
+    await start(false);
+    await settle("aborted");
+    expect(sent()).toEqual([[1, TURN], [1, {}]]);
   });
 
   it.each(["print", "json"])("queues straight to the follow-up queue in %s mode, which drains within the run", async (mode) => {

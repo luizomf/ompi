@@ -1,14 +1,21 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const RETRY_MS = 500;
+// How long Pi may stay idle after a delivery turn was requested before this
+// module treats the run as failed to start.
+export const START_TIMEOUT_MS = 5_000;
 
-// Every extension's agent_settled handlers receive the same event object.
-// Newer Pi defers a turn started inside agent_settled and still reports idle
-// meanwhile, so each instance with held messages would start one, and an
-// interrupt of the first could not stop the rest. The first instance to claim
-// a settle starts the only turn; the others wait for that turn's settle.
-const CLAIMS = Symbol.for("ompi.held-delivery.settle-claims");
-const settleClaims = ((globalThis as Record<symbol, unknown>)[CLAIMS] ??= new WeakSet<object>()) as WeakSet<object>;
+// The turn one instance asked Pi to start that has not reached agent_start
+// yet, shared by every instance on the session. While it is set, no instance
+// starts another turn, so Pi runs at most one delivery turn per settle: newer
+// Pi defers a turn started inside agent_settled and still reports idle until
+// it starts, and an interrupt of the first could not stop a second. Every
+// extension's context returns the same session manager, so it keys the state.
+interface TurnState {
+  starting: object | undefined;
+}
+const TURNS = Symbol.for("ompi.held-delivery.turns");
+const turns = ((globalThis as Record<symbol, unknown>)[TURNS] ??= new WeakMap<object, TurnState>()) as WeakMap<object, TurnState>;
 
 export interface HeldMessage {
   customType: string;
@@ -41,7 +48,13 @@ export interface HeldDeliveryOptions {
  * failed operation that emits no result event does not strand them.
  *
  * Each extension owns its own instance; at most one of them starts a turn per
- * settle.
+ * settle, and none starts one while another's turn has not started yet.
+ *
+ * A run can fail before it starts: newer Pi then emits no agent_settled, and
+ * the message that requested it never enters the conversation. If Pi stays
+ * idle for START_TIMEOUT_MS without that message entering it, its turn is
+ * requested once more; after a second failure it is appended without a turn,
+ * as after an interrupt, and the next held message is sent.
  *
  * Print and JSON modes have no interrupt or dequeue, and the locked Pi 0.81.1
  * does not wait for a turn started inside agent_settled before they exit.
@@ -58,6 +71,19 @@ export function createHeldDelivery(
   let ctx: ExtensionContext | undefined;
   let lastStopAborted = false;
   let maintenance = false;
+  const own: TurnState = { starting: undefined };
+  const shared = (): TurnState => {
+    let key: object | undefined;
+    try {
+      key = ctx?.sessionManager;
+    } catch {
+      // A stale context after a session replacement.
+    }
+    if (!key) return own;
+    let state = turns.get(key);
+    if (!state) turns.set(key, state = { starting: undefined });
+    return state;
+  };
 
   const send = (message: HeldMessage, turn: boolean, followUp = false) => {
     pi.sendMessage(
@@ -67,14 +93,61 @@ export function createHeldDelivery(
     options.onSent?.(message, turn);
   };
 
+  // The message whose turn this instance requested, until it enters the
+  // conversation, and the messages whose turn already failed to start once.
+  let starting: { token: object; message: HeldMessage } | undefined;
+  const retried = new WeakSet<HeldMessage>();
+  // The requested turn did not start: try it once more; a second failure
+  // appends its message without a turn.
+  const startFailed = () => {
+    if (!starting) return;
+    const { token, message } = starting;
+    starting = undefined;
+    if (shared().starting === token) shared().starting = undefined;
+    busy = false;
+    if (!retried.has(message)) {
+      retried.add(message);
+      held.unshift(message);
+      return;
+    }
+    try {
+      send(message, false);
+    } catch {
+      // The session is gone; nothing can take the message.
+    }
+  };
+
+  let startWatch: ReturnType<typeof setTimeout> | undefined;
+  const watchStart = () => {
+    if (startWatch) clearTimeout(startWatch);
+    startWatch = setTimeout(() => {
+      startWatch = undefined;
+      if (!starting) return;
+      // Still preparing the run (newer Pi), or another run holds the session.
+      if (!(ctx?.isIdle() ?? true)) {
+        watchStart();
+        return;
+      }
+      startFailed();
+      release();
+    }, START_TIMEOUT_MS);
+    startWatch.unref?.();
+  };
+
   const startTurn = (message: HeldMessage) => {
+    const token = {};
     busy = true;
+    shared().starting = token;
+    starting = { token, message };
     try {
       send(message, true);
     } catch (error) {
       busy = false;
+      starting = undefined;
+      if (shared().starting === token) shared().starting = undefined;
       throw error;
     }
+    watchStart();
   };
 
   const startNext = () => {
@@ -88,7 +161,7 @@ export function createHeldDelivery(
     }
   };
 
-  const ready = () => !busy && !maintenance && (ctx?.isIdle() ?? true);
+  const ready = () => !busy && !maintenance && shared().starting === undefined && (ctx?.isIdle() ?? true);
 
   let retry: ReturnType<typeof setTimeout> | undefined;
   const release = () => {
@@ -134,6 +207,14 @@ export function createHeldDelivery(
   pi.on("agent_start", (_event, current) => {
     ctx = current;
     busy = true;
+    shared().starting = undefined;
+  });
+
+  // The requested turn's message entered the conversation: it started.
+  pi.on("message_start", (event) => {
+    const message = event.message as { role?: string; customType?: string; content?: unknown };
+    if (starting && message.role === "custom" && message.customType === starting.message.customType
+      && message.content === starting.message.content) starting = undefined;
   });
 
   // Older Pi has no `aborted` on agent_settled; the last assistant stop says it.
@@ -151,17 +232,28 @@ export function createHeldDelivery(
     busy = false;
     maintenance = false;
     if (aborted) {
-      for (const message of held.splice(0)) send(message, false);
+      // A requested turn interrupted before its message entered the
+      // conversation is appended like the held ones.
+      const unstarted = starting?.message;
+      starting = undefined;
+      for (const message of unstarted ? [unstarted, ...held.splice(0)] : held.splice(0)) send(message, false);
       return;
     }
-    if (held.length === 0 || settleClaims.has(event as object)) return;
-    settleClaims.add(event as object);
+    // A run started and settled without the requested message (the gate
+    // only clears on agent_start), so that turn did not start either.
+    if (starting && shared().starting !== starting.token) startFailed();
+    // Another instance already asked for this settle's turn.
+    if (held.length === 0 || shared().starting) return;
     startNext();
   });
 
   pi.on("session_shutdown", () => {
     if (retry) clearTimeout(retry);
     retry = undefined;
+    if (startWatch) clearTimeout(startWatch);
+    startWatch = undefined;
+    starting = undefined;
+    shared().starting = undefined;
     held.length = 0;
     busy = false;
     maintenance = false;

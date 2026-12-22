@@ -128,11 +128,16 @@ function setup() {
     getAllTools: () => configuredTools.map((tool) => ({ ...tool })),
     sendMessage: vi.fn((message: unknown, options?: { triggerTurn?: boolean }) => {
       messages.push(message);
-      // Like Pi, a turn-triggering send on an idle parent runs and settles it.
+      // Like Pi, a turn-triggering send on an idle parent starts a run with
+      // that message, which then settles.
       if (options?.triggerTurn) {
         queueMicrotask(async () => {
-          for (const name of ["agent_start", "agent_settled"]) {
-            for (const handler of handlers.get(name) ?? []) await handler({ type: name }, ctx);
+          for (const event of [
+            { type: "agent_start" },
+            { type: "message_start", message: { role: "custom", ...(message as object) } },
+            { type: "agent_settled" },
+          ]) {
+            for (const handler of handlers.get(event.type) ?? []) await handler(event, ctx);
           }
         });
       }
