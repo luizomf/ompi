@@ -4,7 +4,8 @@
 //   home. Where it fails, only recursive deletes are held.
 // - scripts/agent_command_guard: commands or reads that would print secret
 //   values, broad commits in shared checkouts, gh writes outside the owner's
-//   repos. Where it fails, the call runs.
+//   repos, kills that reach past what the agent started. Where it fails, the
+//   call runs.
 // Each blocks with a reason that says what to do instead. Where a script isn't
 // installed (a Sannux container), that guard does nothing.
 import { spawnSync } from "node:child_process";
