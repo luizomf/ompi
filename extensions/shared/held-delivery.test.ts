@@ -242,17 +242,40 @@ describe("held delivery", () => {
       await emit("session_start");
       first({ customType: "a", content: "a", details: undefined });
       second({ customType: "b", content: "b", details: undefined });
+      await emit("before_agent_start");
       setIdle(false); // still preparing the run: keep waiting
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
       expect(sent()).toEqual([["a", TURN]]);
       setIdle(true); // newer Pi: the run failed before it started, no settle
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
       expect(sent()).toEqual([["a", TURN], ["a", TURN]]);
+      await emit("before_agent_start"); // the retry's run fails the same way
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS + 600);
       expect(sent()).toEqual([["a", TURN], ["a", TURN], ["a", {}], ["b", TURN]]);
       await start();
       await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
       expect(sent()).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a turn deferred behind slow settle handlers before counting a failed start (#80)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, emit, start, settle, sent, setIdle } = setup();
+      await start();
+      send(message(1));
+      await settle(); // newer Pi defers the requested turn and stays idle
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 3);
+      expect(sent()).toEqual([[1, TURN]]);
+      await emit("before_agent_start"); // the handlers returned; the run prepares
+      setIdle(false);
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS * 2);
+      expect(sent()).toEqual([[1, TURN]]);
+      setIdle(true); // and then fails before it starts
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS);
+      expect(sent()).toEqual([[1, TURN], [1, TURN]]);
     } finally {
       vi.useRealTimers();
     }

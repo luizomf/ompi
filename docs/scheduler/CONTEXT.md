@@ -220,7 +220,9 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   correlated `message_start` and idle `agent_settled`, or until it is appended
   without a turn: after an interrupt, or when Pi fails twice to start its turn
   (a requested turn whose wake has not entered after five idle seconds is
-  requested once more, so a managed child still gets a settle to close on).
+  requested once more, so a managed child still gets a settle to close on; a
+  turn deferred behind slow `agent_settled` handlers counts from when its run
+  begins preparing, so the wake is not processed twice).
   An unrelated start or stale settled hook while busy cannot release it. The
   parent must wait for the callback-processing turn to settle before completing
   the child, not close on a zero snapshot alone. Failure and explicit
