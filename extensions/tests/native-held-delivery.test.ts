@@ -61,7 +61,7 @@ export default function (pi) {
       const go = last.role === "user" && text.match(/GO (\\w+)/);
       const calls = go ? [
         { type: "toolCall", id: "submit_" + go[1], name: "scheduler_submit",
-          arguments: { reentryPrompt: "WAKE_" + go[1] + ": inspect this heartbeat; never rerun it or administer OMQueue." } },
+          arguments: { reentryPrompt: "WAKE_" + go[1] + ": inspect this heartbeat; never rerun it or administer omq." } },
         { type: "toolCall", id: "probe_" + go[1], name: "bg_probe", arguments: { marker: "RESULT_" + go[1] } },
       ] : undefined;
       const marker = text.match(/(WAKE|RESULT)_\\w+/);

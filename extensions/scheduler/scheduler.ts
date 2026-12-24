@@ -35,7 +35,7 @@ const BQ_ENVIRONMENT_KEYS = [
   "XDG_CONFIG_HOME",
   "XDG_STATE_HOME",
   "XDG_RUNTIME_DIR",
-  "BQ_OMQUEUE",
+  "BQ_OMQ",
 ] as const;
 
 export interface SchedulerTiming {
@@ -135,13 +135,12 @@ function succeeded(result: BqProcessResult): boolean {
 }
 
 // bq has no JSON scheduled-acceptance mode. Parse only its explicit receipt
-// lines, including the ID printed when apply succeeded but enable failed.
+// lines.
 function scheduleIds(result: BqProcessResult): string[] {
   const ids = new Set<string>();
   for (const line of `${result.stdout}\n${result.stderr}`.split("\n")) {
     const match = /^bq: scheduled ([A-Za-z0-9_-]{1,200}) (?:at|cron)=/.exec(line)
-      ?? /^bq: scheduled \d+\/\d+ at=\S+ ([A-Za-z0-9_-]{1,200})$/.exec(line)
-      ?? /^bq: Schedule ([A-Za-z0-9_-]{1,200}) was created but could not be enabled$/.exec(line);
+      ?? /^bq: scheduled \d+\/\d+ at=\S+ ([A-Za-z0-9_-]{1,200})$/.exec(line);
     if (match) ids.add(match[1]);
   }
   return [...ids];
@@ -620,9 +619,9 @@ export class SchedulerSession {
       `${prompt}\n\n[Reminder ${index + 1}/24] If you think the task is complete, cancel this schedule using scheduler_cancel({ id: "${id}" }). If cancellation is unavailable or fails, reply only OK.`);
     for (const reentryPrompt of prompts) assertBoundedSubmitInput({ reentryPrompt });
     // The real bq otherwise starts non-durable local timers, which cannot be
-    // disabled through OMQueue. Do not silently change this command's backend.
+    // cancelled. Do not silently change this command's backend.
     await access(join(this.environment.HOME ?? homedir(), ".config/bq/config.json"))
-      .catch(() => { throw new Error("/schedule requires configured OMQueue (bq --setup); local fallback is not supported."); });
+      .catch(() => { throw new Error("/schedule requires configured omq (bq --setup); local fallback is not supported."); });
     if (this.closed) throw new Error("Scheduler session is closed.");
     const group: ScheduleGroup = { pending: new Set(), complete: true, creating: true, disabled: 0 };
     this.scheduleGroups.set(id, group);
@@ -664,7 +663,7 @@ export class SchedulerSession {
       throw new Error([
         "Unknown cancellation ID for this live session; no Queue lookup was performed.",
         "Handles are discarded on shutdown, reload, or session replacement: schedules accepted before then were not disabled and may still run their payloads, but their wakes cannot reach this session.",
-        `Stopping them is explicit Queue administration: only when authorized, find Schedules labeled pi_scheduler_${id} in \`omqueue schedule list --json\` and run \`omqueue schedule disable <schedule-id>\` through bash.`,
+        `Stopping them is explicit Queue administration: only when authorized, find Schedules labeled pi_scheduler_${id} with \`omq schedules --label\` and run \`omq unschedule <schedule-id>\` through bash.`,
       ].join(" "));
     }
     if (group.creating) throw new Error("Schedule creation is still in progress; cancellation is unavailable until it finishes.");
@@ -682,8 +681,8 @@ export class SchedulerSession {
       }
       try {
         const result = await this.runBq({
-          command: this.environment.BQ_OMQUEUE ?? "omqueue",
-          args: ["schedule", "disable", queueId, "--json"],
+          command: this.environment.BQ_OMQ ?? "omq",
+          args: ["unschedule", queueId],
           cwd: resolve(cwd), env: { ...this.environment }, signal,
         });
         if (succeeded(result)) {

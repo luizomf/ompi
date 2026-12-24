@@ -46,7 +46,7 @@ _Avoid_: Scheduler wake, pong, polling response
 - Only definitions available to the owning extension can be wrapped. Pi's tool
   metadata API does not expose third-party execution functions.
 - Wrapped work is finite, session-scoped, and in memory. It does not use `bq`,
-  OMQueue, cron, persistence, or durable callbacks.
+  omq, cron, persistence, or durable callbacks.
 - The wrapper owns execution mechanics, not permission. Each wrapped tool remains
   responsible for validating its input, authorization, filesystem and network
   effects, bounded output, process cleanup, and timeout behavior.

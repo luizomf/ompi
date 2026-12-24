@@ -21,7 +21,7 @@ async function setup(runBq: (invocation: BqInvocation) => Promise<BqProcessResul
   }
   const session = await SchedulerSession.start({
     onWake: () => {}, runBq,
-    environment: { HOME: home, BQ_OMQUEUE: "/synthetic/omqueue", XDG_STATE_HOME: "/synthetic/state" },
+    environment: { HOME: home, BQ_OMQ: "/synthetic/omq", XDG_STATE_HOME: "/synthetic/state" },
   });
   sessions.push(session);
   return { session, home };
@@ -54,7 +54,7 @@ describe("human reminders and session-owned cancellation", () => {
       expect(text).toBe(`${prompt}\n\n[Reminder ${index + 1}/24] If you think the task is complete, cancel this schedule using scheduler_cancel({ id: "${result.id}" }). If cancellation is unavailable or fails, reply only OK.`);
       expect(call.command).toBe("bq");
       expect(call.args).not.toContain("--every");
-      // One label per cancellation handle, so the group stays findable in OMQueue after a reload.
+      // One label per cancellation handle, so the group stays findable in omq after a reload.
       expect(call.args[call.args.indexOf("--label") + 1]).toBe(`pi_scheduler_${result.id}`);
     });
     calls.length = 0;
@@ -66,8 +66,8 @@ describe("human reminders and session-owned cancellation", () => {
       cancellation: { knownNotDisabled: 0, disabled: 24, coverageComplete: true, creating: false, lastAttemptConfirmed: true },
     })]);
     calls.forEach((call, index) => {
-      expect(call.command).toBe("/synthetic/omqueue");
-      expect(call.args).toEqual(["schedule", "disable", `schedule-${index + 1}`, "--json"]);
+      expect(call.command).toBe("/synthetic/omq");
+      expect(call.args).toEqual(["unschedule", `schedule-${index + 1}`]);
       expect(call.env.XDG_STATE_HOME).toBe("/synthetic/state");
     });
     calls.length = 0;
@@ -127,7 +127,7 @@ describe("human reminders and session-owned cancellation", () => {
     let first: BqInvocation | undefined;
     const { session, home } = await setup(async (call) => {
       commands++;
-      if (call.command !== "bq") return call.args[2] === "schedule-2" ? ok("", { code: 1 }) : ok();
+      if (call.command !== "bq") return call.args[1] === "schedule-2" ? ok("", { code: 1 }) : ok();
       first ??= call;
       return ok(`bq: scheduled schedule-${++submitted} at=...\n`);
     });
@@ -164,37 +164,35 @@ describe("human reminders and session-owned cancellation", () => {
     expect(session.list()[0].timing).toEqual(timing);
     calls.length = 0;
     expect(await session.cancel(result.submissionId, home)).toMatchObject({ confirmed: true, disabled: ids.length });
-    expect(calls.map((call) => call.args[2])).toEqual(ids);
+    expect(calls.map((call) => call.args[1])).toEqual(ids);
   });
 
-  it("retains partial creation IDs including enable failure and never claims complete coverage", async () => {
+  it("retains partial creation IDs and never claims complete coverage", async () => {
     let created = 0;
     const disabled: string[] = [];
     const { session, home } = await setup(async (call) => {
-      if (call.command !== "bq") { disabled.push(call.args[2]); return ok(); }
+      if (call.command !== "bq") { disabled.push(call.args[1]); return ok(); }
       created++;
-      return created === 1 ? ok("bq: scheduled first at=...\n") : ok("", {
-        code: 1, stderr: "bq: Schedule second was created but could not be enabled\n",
-      });
+      return created === 1 ? ok("bq: scheduled first at=...\n") : ok("", { code: 1, stderr: "omq: disk full\n" });
     });
     const result = await session.scheduleReminders("check", home);
     expect(result).toMatchObject({ complete: false, accepted: 1 });
     expect(session.list()).toEqual([expect.objectContaining({
       id: result.id, kind: "reminders", acceptance: "unknown", acceptedSubmissions: 1,
-      cancellation: { knownNotDisabled: 2, disabled: 0, coverageComplete: false, creating: false },
+      cancellation: { knownNotDisabled: 1, disabled: 0, coverageComplete: false, creating: false },
     })]);
     expect(created).toBe(2);
     expect(session.pending().count).toBe(2);
-    expect(await session.cancel(result.id, home)).toMatchObject({ confirmed: false, disabled: 2, coverageComplete: false });
-    expect(disabled).toEqual(["first", "second"]);
+    expect(await session.cancel(result.id, home)).toMatchObject({ confirmed: false, disabled: 1, coverageComplete: false });
+    expect(disabled).toEqual(["first"]);
   });
 
   it("reports disable failures, retains only failed IDs, and does not automatically retry", async () => {
     const calls: string[] = [];
     const { session, home } = await setup(async (call) => {
       if (call.command === "bq") return ok("bq: scheduled 1/2 at=... one\nbq: scheduled 2/2 at=... two\n");
-      calls.push(call.args[2]);
-      return call.args[2] === "one" ? ok() : ok("", { code: 1, stderr: "disable rejected" });
+      calls.push(call.args[1]);
+      return call.args[1] === "one" ? ok() : ok("", { code: 1, stderr: "disable rejected" });
     });
     const result = await session.submit({ reentryPrompt: "check", timing: { in: "1h", every: "1h", count: 2 } }, home);
     const cancellation = await session.cancel(result.submissionId, home);
@@ -219,14 +217,14 @@ describe("human reminders and session-owned cancellation", () => {
     const { session, home } = await setup(async () => { throw new Error("must not run"); }, false);
     await expect(session.scheduleReminders(" ", home)).rejects.toThrow("Usage");
     await expect(session.scheduleReminders("x".repeat(8000), home)).rejects.toThrow("8000 UTF-8 bytes");
-    await expect(session.scheduleReminders("check", home)).rejects.toThrow("configured OMQueue");
+    await expect(session.scheduleReminders("check", home)).rejects.toThrow("configured omq");
   });
 
   it("stops creation on a thrown submission failure and preserves earlier cancellation IDs", async () => {
     let attempts = 0;
     const disabled: string[] = [];
     const { session, home } = await setup(async (call) => {
-      if (call.command !== "bq") { disabled.push(call.args[2]); return ok(); }
+      if (call.command !== "bq") { disabled.push(call.args[1]); return ok(); }
       if (++attempts === 2) throw new Error("synthetic spawn failure");
       return ok("bq: scheduled first at=...\n");
     });
