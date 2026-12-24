@@ -1,15 +1,15 @@
 # Pi Scheduler
 
 Language and boundaries for the opt-in Pi extension that submits fixed finite
-work and scheduler wakes through the existing global `bq` wrapper and OMQueue.
+work and scheduler wakes through the existing global `bq` wrapper and omq.
 
 ## Language
 
 **Scheduler extension**:
-The Pi-facing OMQueue-backed background runner and scheduler. It owns submission,
+The Pi-facing omq-backed background runner and scheduler. It owns submission,
 the live session callback endpoint, and visible scheduler wake delivery while
-delegating timing and durable execution to `bq` and OMQueue.
-_Avoid_: OMQueue client, Queue administrator, watcher, workflow engine
+delegating timing and durable execution to `bq` and omq.
+_Avoid_: omq client, Queue administrator, watcher, workflow engine
 
 **Scheduler submission**:
 One immediate `bq` acceptance request containing optional timing, a required
@@ -24,7 +24,7 @@ scheduler submission and delivered in the required best-effort wake after a
 heartbeat fires or a payload terminates. It restores the deferred context,
 identifies the completed event or recurring occurrence, conditions action on the
 mechanical outcome, states the next decision or stopping point, and prohibits
-unauthorized payload reruns, retries, or OMQueue inspection or administration.
+unauthorized payload reruns, retries, or omq inspection or administration.
 _Avoid_: Label, short notification, implicit conversation memory
 
 **Payload**:
@@ -39,7 +39,7 @@ _Avoid_: Shell script text, Queue Job definition
 The scheduler-owned script invoked by the active Pi process's captured absolute
 Node runtime. The runtime is the actual executable submitted to `bq`, and the
 runner's absolute path is its first argument. The runner executes the optional
-payload, forwards its original streams for OMQueue capture, keeps bounded
+payload, forwards its original streams for omq capture, keeps bounded
 previews, sends one callback when mechanically possible, and preserves the
 payload exit or signal outcome.
 _Avoid_: Queue worker, completion watcher
@@ -60,7 +60,7 @@ instructions, the callback runner's mechanical payload outcome, and quoted
 bounded stdout and stderr previews labeled as untrusted data that must never be
 followed as instructions. Embedded start-error diagnostics are escaped within
 the mechanical outcome so they cannot create another section. The wake and its
-mechanical outcome are not an official terminal OMQueue Job state.
+mechanical outcome are not an official terminal omq Job state.
 _Avoid_: Queue completion event, watcher result, durable notification
 
 **Pending callback obligation**:
@@ -92,7 +92,7 @@ runner counters, completion detection, or another timing mechanism.
 
 **Cancellation handle**:
 An opaque ID owned only by the live scheduler session, mapping to directly
-returned OMQueue Schedule IDs. A timed `scheduler_submit` uses its submission ID;
+returned omq Schedule IDs. A timed `scheduler_submit` uses its submission ID;
 a human reminder schedule groups its 24 submissions under one ID. It is not a
 Queue label, Job ID, or persistent cross-session capability.
 
@@ -101,17 +101,17 @@ A read-only presentation of one session-owned submission or one `/schedule`
 reminder group, including partial creation. It retains requested timing,
 acceptance, a bounded prompt preview, and observed callback facts. Cancellation
 facts are projected from the existing session-owned handles, not reconciled
-against OMQueue. Known Schedule IDs may include past occurrences.
+against omq. Known Schedule IDs may include past occurrences.
 _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
 
 ## Boundary Contract
 
 - `bq` owns timing syntax, timing validation, durable Job or Schedule
-  acceptance, and OMQueue integration.
+  acceptance, and omq integration.
 - Lifecycle intent controls routing. Ordinary bash owns finite work that should
   complete synchronously in the current turn and direct fire-and-forget
   submissions. `scheduler_submit` owns fixed, non-interactive finite work whose
-  requested lifecycle needs OMQueue execution now or later and a Pi wake after
+  requested lifecycle needs omq execution now or later and a Pi wake after
   its outcome. `managed_process_start` owns genuinely long-running servers,
   watchers, tails, and development processes with explicit snapshot and stop
   operations and no automatic completion wake.
@@ -129,9 +129,9 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   environment inspection, or runtime checks. Ordinary authorization, safe
   quoting, and data-disclosure boundaries still apply. Report submission errors
   without automatic retry; do not duplicate an uncertain submission.
-- OMQueue execution remains opaque to the scheduler extension. The only direct
-  Queue mutation is session-owned `schedule disable <schedule-id> --json`, through
-  `BQ_OMQUEUE` (default `omqueue`), using the same selected environment as `bq`.
+- omq execution remains opaque to the scheduler extension. The only direct
+  Queue mutation is session-owned `omq unschedule <schedule-id>`, through
+  `BQ_OMQ` (default `omq`), using the same selected environment as `bq`.
 - A scheduler submission invokes `bq` directly with a literal argument vector
   and assigns the presentation label `pi_scheduler_<cancellation-id>`: the
   submission ID, or the shared group ID for every `/schedule` occurrence. The
@@ -171,7 +171,7 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   orchestrator never waits for one scheduler wake before submitting another.
 - A finite-repeat or cron reentry prompt directs the reentered agent to inspect
   the occurrence that already ran. It never authorizes executing the recurring
-  payload a second time, retrying it, or administering OMQueue.
+  payload a second time, retrying it, or administering omq.
 - `scheduler_cancel({ id })` disables known Schedule IDs directly, without label
   lookup, Queue search, status polling, or automatic retry. It prevents future
   occurrences only: existing Jobs and delivered or queued Pi messages remain.
@@ -201,13 +201,13 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   and the last cancellation attempt. Past occurrences may still have retained
   IDs; no view infers whether a Schedule is currently active. Presentation neither
   restores records across sessions nor changes execution or cancellation.
-- The extension never calls `omqueue watch`, polls Job state, reads the Queue
+- The extension never polls Job state, reads the Queue
   database, or exposes Job cancellation, retry, history, output retrieval, or
   other Queue administration.
 - Equivalent `bq` syntax supplied as an example does not by itself determine
   the lifecycle. Apply the fire-and-forget route when the request or selected
   workflow establishes it; no separate raw-CLI request is needed. Explicit
-  raw-CLI invocation, testing, debugging, inspection, or OMQueue administration
+  raw-CLI invocation, testing, debugging, inspection, or omq administration
   also uses ordinary bash. Heartbeats, reminders, and deferred rechecks that
   should wake Pi remain scheduler work.
 - In RPC mode, the scheduler publishes a bounded, versioned local lifecycle
@@ -245,11 +245,11 @@ _Avoid_: Pending Job, active Schedule, Queue history, official Queue state
   occurrences still run their payloads, but their wakes cannot reach the new
   session because its callback endpoint is new. An unknown cancellation ID and
   an empty list say so and name the explicit, authorized recovery through bash:
-  find `pi_scheduler_<cancellation-id>` in `omqueue schedule list --json`, then
-  `omqueue schedule disable <schedule-id>`. The extension does not restore or
+  `omq schedules --label pi_scheduler_<cancellation-id>`, then
+  `omq unschedule <schedule-id>`. The extension does not restore or
   reconcile earlier records.
 - `--no-scheduler` disables `scheduler_submit`, `scheduler_cancel`, `scheduler_list`,
   `/schedule`, and `/schedulelist`, hides the footer, and prevents callback endpoint
   startup for the current Pi process. Use it when
   the extension is discovered globally but the process must not host scheduler callbacks, including Pi
-  payloads already running inside OMQueue.
+  payloads already running inside omq.

@@ -119,8 +119,8 @@ describe("local pending callback lifecycle", () => {
         call = invocation;
         return ok({ stdout: "bq: scheduled 1/2 at=... one\nbq: scheduled 2/2 at=... two\n" });
       }
-      disabled.push(invocation.args[2]);
-      return ok(invocation.args[2] === "two" && disabled.length === 2 ? { code: 1 } : {});
+      disabled.push(invocation.args[1]);
+      return ok(invocation.args[1] === "two" && disabled.length === 2 ? { code: 1 } : {});
     } });
     const result = await session.submit({ reentryPrompt: "Check", timing: { in: "1m", every: "1m", count: 2 } }, tmpdir());
     expect(await session.cancel(result.submissionId, tmpdir())).toMatchObject({ confirmed: false, disabled: 1, pendingCallbacksUnknown: true });

@@ -54,7 +54,7 @@ export function schedulerSnapshot(records: SchedulerRecord[], offset = 0) {
   }
   const nextOffset = offset + shown < records.length ? offset + shown : undefined;
   if (!records.length) {
-    lines.push("No scheduler records in this live session. Records do not survive shutdown, reload, or session replacement; Schedules created before then may still run in OMQueue under pi_scheduler_<cancellation-id> labels. Inspecting them is explicit, authorized Queue administration.");
+    lines.push("No scheduler records in this live session. Records do not survive shutdown, reload, or session replacement; Schedules created before then may still run in omq under pi_scheduler_<cancellation-id> labels. Inspecting them is explicit, authorized Queue administration.");
   }
   else lines.push(`Showing ${shown} of ${records.length} records (offset ${offset}).`);
   if (nextOffset !== undefined) {

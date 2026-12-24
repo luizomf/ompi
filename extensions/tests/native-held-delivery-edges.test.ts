@@ -83,7 +83,7 @@ export default function (pi) {
       const text = JSON.stringify(last);
       const go = last.role === "user" && text.match(/GO (\\w+)/)?.[1];
       const submit = (marker) => ({ type: "toolCall", id: "submit_" + marker, name: "scheduler_submit",
-        arguments: { reentryPrompt: "WAKE_" + marker + ": inspect this heartbeat; never rerun it or administer OMQueue." } });
+        arguments: { reentryPrompt: "WAKE_" + marker + ": inspect this heartbeat; never rerun it or administer omq." } });
       let calls;
       if (go === "F") {
         breakStart = true;

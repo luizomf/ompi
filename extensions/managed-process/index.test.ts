@@ -33,7 +33,7 @@ describe("managed-process extension", () => {
     ]).join(" ");
     expect(discovery).toContain("does not send a completion wake or trigger a turn when the process exits");
     expect(discovery).toContain("scheduler_submit");
-    expect(discovery).toContain("run through OMQueue and wake Pi after its outcome");
+    expect(discovery).toContain("run through omq and wake Pi after its outcome");
     expect(discovery).toContain("finite work that should complete synchronously in the current turn");
     expect(discovery).not.toContain("use ordinary bash for finite commands");
     expect(discovery).toMatch(/fire-and-forget.*ordinary bash.*submission command/i);

@@ -69,7 +69,7 @@ export default function (pi) {
       if (JSON.stringify(context.messages).includes("BREAK_START") && !broken) breakStart = broken = true;
       const submitted = context.messages.some(m => m.role === "toolResult" && m.toolName === "scheduler_submit");
       const call = { type: "toolCall", id: "schedule_once", name: "scheduler_submit", arguments: {
-        reentryPrompt: "Inspect this completed heartbeat; never rerun it or inspect/administer OMQueue."
+        reentryPrompt: "Inspect this completed heartbeat; never rerun it or inspect/administer omq."
       } };
       const content = submitted ? [{ type: "text", text: woke ? "CALLBACK_PROCESSED" : "WAITING_AND_REACHABLE" }] : [call];
       const message = { role: "assistant", content, api: model.api, provider: model.provider, model: model.id,
